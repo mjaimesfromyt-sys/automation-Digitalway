@@ -110,7 +110,10 @@ class LocalBusinessLead:
         values=asdict(self); return [number]+[values[key] for key in ("business_name","business_category","full_address","town","state","country","phone","email","website","google_maps_url","social_media_urls","gbp_claimed_status","last_review_date","owner_name","years_in_business","trade_type","map_pack_ranking","rating","reviews","issues","priority","research_round","contact_method","outreach_status","lead_source","date_researched","website_https_status","mobile_friendly_status","page_title_status","meta_description_status","localbusiness_schema_status","site_response_time","nap_consistency_status","local_landing_pages_status","seo_opportunity_level","seo_opportunity_summary","pitch_hook","source_url","search_query")]
 
 def _phone(text):
-    match=re.search(r"(?:\+?\d[\d(). -]{7,}\d)",text); return match.group(0).strip() if match else "Not found"
+    for match in re.finditer(r"(?:\+?\(?\d[\d(). -]{7,}\d)",text):
+        value=re.sub(r"(?:\s+\d\.\d{1,2})+$","",match.group(0)).strip()
+        if len(re.sub(r"\D","",value))>=8: return value
+    return "Not found"
 def _email(text):
     match=re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}",text); return match.group(0) if match else "Not found"
 def _rating(text):
