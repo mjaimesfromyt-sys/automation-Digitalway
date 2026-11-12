@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: local-citation-automation-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn cloud_server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: CLOUD_API_TOKEN
+        generateValue: true
+      - key: CLOUD_CORS_ORIGINS
+        value: https://your-dashboard-domain.example
