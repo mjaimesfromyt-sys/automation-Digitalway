@@ -85,7 +85,7 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
         leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress)
         job.update(status="completed", message=f"Found {len(leads)} local business lead(s)", current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
     except Exception as exc:
-        job.update(status="failed", message="Online business discovery failed", error=f"{type(exc).__name__}: {exc}")
+        job.update(status="failed", message=f"Online business discovery failed: {type(exc).__name__}: {exc}", error=f"{type(exc).__name__}: {exc}")
 
 
 @app.post("/api/online/local-businesses", dependencies=[Depends(require_token)])
