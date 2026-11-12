@@ -42,6 +42,30 @@ def _relevant_business(lead, category: str, evidence: str = "") -> bool:
     return hits >= (2 if len(required) > 1 else 1)
 
 
+AGGREGATOR_DOMAINS = {
+    "yelp.com", "yelp.com.au", "yellowpages.com", "yellowpages.com.au", "truelocal.com.au", "hotfrog.com.au", "hotfrog.com",
+    "clutch.co", "designrush.com", "goodfirms.co", "sortlist.com", "upcity.com", "themanifest.com", "agencyspotter.com",
+    "facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "youtube.com", "tiktok.com", "pinterest.com",
+    "reddit.com", "quora.com", "wikipedia.org", "indeed.com", "seek.com.au", "glassdoor.com", "hipages.com.au",
+    "oneflare.com.au", "airtasker.com", "productreview.com.au", "localsearch.com.au", "startlocal.com.au", "word-of-mouth.com.au",
+    "tripadvisor.com", "tripadvisor.com.au", "bbb.org", "angi.com", "thumbtack.com", "houzz.com", "houzz.com.au", "expertise.com",
+    "threebestrated.com.au", "threebestrated.com", "google.com", "maps.google.com", "bing.com", "medium.com", "nextdoor.com",
+}
+LISTICLE_PATTERN = re.compile(
+    r"\btop\s+\d+\b|\b\d+\s+(?:best|top)\b"
+    r"|^\s*(?:the\s+)?(?:best|top)\b[^|\-–—]*\b(?:agencies|companies|contractors|services|businesses|providers|firms|experts)\b[^|\-–—]*\b(?:in|for|near|of)\b"
+    r"|\b(?:best|top)\b.*\b20\d\d\b|\b(?:business directory|near me|list of)\b",
+    re.I,
+)
+
+
+def _is_aggregator(url: str, title: str) -> bool:
+    domain = normalize_domain(url)
+    if any(domain == item or domain.endswith("." + item) for item in AGGREGATOR_DOMAINS):
+        return True
+    return bool(LISTICLE_PATTERN.search(title or ""))
+
+
 def _query_variations(category: str, town: str, state: str, country: str, mode: str, radius_km: int, suburbs: list[str]) -> list[str]:
     locations = [town] + suburbs if mode.lower() == "deep" else [town]; terms = [category]
     if mode.lower() in {"standard", "deep"}: terms += [f"{category} services", f"{category} company", f"{category} contractor"]
@@ -97,9 +121,10 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
         except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
         for result in results:
             if cancelled and cancelled(): break
+            if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; continue
             lead=make_lead(result,category,town,state,country,query,str(result.get('map_pack_ranking','Not available from this search provider')))
             if not _relevant_business(lead,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
-            if not lead.rating or lead.rating>3: continue
+            if lead.rating and lead.rating>3: continue
             key=(re.sub(r'[^a-z0-9]','',lead.business_name.lower()),normalize_domain(lead.website))
             if key in seen: continue
             seen.add(key);leads.append(lead)
