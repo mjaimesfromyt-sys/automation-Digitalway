@@ -10,4 +10,6 @@ services:
       - key: CLOUD_API_TOKEN
         generateValue: true
       - key: CLOUD_CORS_ORIGINS
-        value: https://your-dashboard-domain.example
+        value: https://local-citation-automation-api.onrender.com
+      - key: SEARCH_API_KEY
+        sync: false

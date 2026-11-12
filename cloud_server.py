@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import threading
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from local_business_discovery import discover_local_businesses
 
 ROOT = Path(__file__).resolve().parent
 app = FastAPI(title="Local Citation Automation Cloud API", version="0.1.0")
@@ -31,6 +33,15 @@ class AgentRegistration(BaseModel):
     agent_id: str = Field(min_length=3, max_length=120)
     name: str = Field(min_length=1, max_length=120)
     version: str = Field(default="0.1.0", max_length=40)
+
+
+class OnlineBusinessSearch(BaseModel):
+    category: str = Field(min_length=1, max_length=200)
+    town: str = Field(min_length=1, max_length=120)
+    state: str = Field(min_length=1, max_length=80)
+    country: str = Field(min_length=1, max_length=80)
+    provider: str = Field(default="Tavily", pattern=r"^(Tavily|Brave)$")
+    target: int = Field(default=25, ge=1, le=200)
 
 
 class JobCreate(BaseModel):
@@ -63,6 +74,29 @@ def dashboard_js() -> Any:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "cloud-api"}
+
+
+def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
+    job = JOBS[job_id]
+    job.update(status="running", message="Searching for local businesses", current=0, total=item.target)
+    try:
+        def progress(message: str, count: int) -> None:
+            job.update(message=message, current=count)
+        leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress)
+        from local_business_discovery import LEAD_COLUMNS
+        job.update(status="completed", message=f"Found {len(leads)} local business lead(s)", current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
+    except Exception as exc:
+        job.update(status="failed", message="Online business discovery failed", error=f"{type(exc).__name__}: {exc}")
+
+
+@app.post("/api/online/local-businesses", dependencies=[Depends(require_token)])
+def online_businesses(item: OnlineBusinessSearch) -> dict[str, Any]:
+    if not os.getenv("SEARCH_API_KEY"):
+        raise HTTPException(503, "SEARCH_API_KEY is not configured on Render")
+    job_id = f"job-{secrets.token_urlsafe(12)}"
+    JOBS[job_id] = {"id": job_id, "kind": "local_businesses", "status": "queued", "message": "Queued", "current": 0, "total": item.target, "events": []}
+    threading.Thread(target=run_online_business_search, args=(job_id, item), daemon=True).start()
+    return JOBS[job_id]
 
 
 @app.post("/api/agents/register", dependencies=[Depends(require_token)])
