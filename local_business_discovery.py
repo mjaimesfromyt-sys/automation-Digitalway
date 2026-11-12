@@ -126,20 +126,84 @@ def _reviews(text: str) -> int:
     matches=re.findall(r"(?:([\d,]+)\s*(?:Google\s+)?reviews?|reviews?\s*[:\-]?\s*([\d,]+))",text,re.I); return max((_safe_int(a or b) for a,b in matches),default=0)
 def _business_name(title,url):
     value=re.split(r"\s*[|–—-]\s*",title,maxsplit=1)[0].strip(); return value or (urlparse(url).hostname or "Unknown business").removeprefix("www.")
+GENERIC_NAME_WORDS = {"best","top","leading","local","professional","affordable","expert","experts","agency","agencies","company","companies","services","service","solutions","business","businesses","small","near","me","and","the","for","in","of","a","your","our","home","welcome","to","australia","australian","official","site","website","contact","us","about","page","group","team","specialists","specialist","provider","providers","it","builder","builders","installer","installers","installation","contractor","contractors","construction","repair","repairs","maintenance","design","designers","cheap","quality","trusted","certified","licensed","pros","online"}
+
+
+def _clean_name(value: str) -> str:
+    import html as _html
+    value = _html.unescape(re.sub(r"<[^>]+>", " ", value or ""))
+    return re.sub(r"\s+", " ", value).strip(" -|–—:·•\t")
+
+
+def _is_generic_name(name: str, category: str = "", town: str = "", state: str = "", country: str = "") -> bool:
+    """True when a 'name' is really a description, e.g. 'Digital Marketing Agency in Australia'."""
+    words = re.findall(r"[a-z0-9]+", (name or "").lower())
+    if not words or len(name) > 70: return True
+    filler = set(GENERIC_NAME_WORDS) | set(re.findall(r"[a-z0-9]+", f"{category} {town} {state} {country}".lower())) | CATEGORY_SYNONYMS.get(category.strip().lower(), set())
+    if all(word in filler or word.isdigit() for word in words): return True
+    place = re.search(r"\s(?:in|near|across|throughout)\s+[A-Z]", name or "")
+    if place:
+        before = re.findall(r"[a-z0-9]+", name[:place.start()].lower())
+        return not before or all(word in filler for word in before)
+    return False
+
+
+def _site_name(html: str, declared_only: bool = False) -> list[str]:
+    """Business-name candidates declared by the website itself, most reliable first."""
+    candidates: list[str] = []
+    for block in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html, re.I | re.S):
+        try: data = json.loads(block.strip())
+        except Exception: continue
+        stack = [data]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, list): stack.extend(item); continue
+            if not isinstance(item, dict): continue
+            stack.extend(item.get("@graph", []) if isinstance(item.get("@graph"), list) else [])
+            types = item.get("@type", []); types = [types] if isinstance(types, str) else types if isinstance(types, list) else []
+            if isinstance(item.get("name"), str) and any(t in {"Organization", "LocalBusiness", "ProfessionalService", "Corporation", "WebSite"} or t.endswith("Business") or t.endswith("Store") or t.endswith("Contractor") for t in types if isinstance(t, str)):
+                candidates.append(item["name"])
+    for pattern in (r'<meta[^>]+property=["\']og:site_name["\'][^>]+content=["\']([^"\']+)', r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:site_name',
+                    r'<meta[^>]+name=["\']application-name["\'][^>]+content=["\']([^"\']+)', r'<img[^>]+class=["\'][^"\']*logo[^"\']*["\'][^>]+alt=["\']([^"\']{2,60})'):
+        candidates += re.findall(pattern, html, re.I)
+    if not declared_only:
+        title = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+        if title: candidates += re.split(r"\s+[|–—-]\s+|\s*[|–—]\s*", title.group(1))[::-1]
+    return [name for name in (_clean_name(c) for c in candidates) if name and not re.search(r"\blogo\b", name, re.I)]
+
+
+def _domain_name(url: str) -> str:
+    host = normalize_domain(url)
+    stem = re.sub(r"\.(?:com|net|org|biz|co|info)(?:\.[a-z]{2})?$|\.[a-z]{2,3}$", "", host).split(".")[-1]
+    return " ".join(part.capitalize() for part in re.split(r"[-_]+", stem) if part) or host
+
+
+def choose_business_name(title: str, url: str, html: str = "", category: str = "", town: str = "", state: str = "", country: str = "") -> str:
+    generic = lambda n: _is_generic_name(n, category, town, state, country)
+    for name in _site_name(html):
+        if not generic(name): return name
+    for part in re.split(r"\s+[|–—-]\s+|\s*[|–—]\s*", title or ""):
+        part = _clean_name(part)
+        if part and not generic(part): return part
+    declared = [name for name in _site_name(html, declared_only=True) if len(name.split()) <= 6 and name.lower() not in {"home", "welcome"}]
+    if declared: return declared[0]
+    return _domain_name(url) if url else (_clean_name(title) or "Unknown business")
+
+
 def _audit_website(url,phone,town):
     if not url or url=="None found": return {key:"No website" for key in ("https","mobile","title","meta_desc","schema","speed","nap","landing")}
     target=url if "://" in url else "https://"+url; start=time.time()
     try:
         with urlopen(Request(target,headers={"User-Agent":"Mozilla/5.0 CitationLeadAuditor/1.0"}),timeout=6) as response: final_url=response.geturl(); html=response.read(250000).decode('utf-8','ignore')
         title=re.search(r"<title[^>]*>(.*?)</title>",html,re.I|re.S); description=re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',html,re.I|re.S); digits=re.sub(r"\D",'',phone)
-        return {"https":"Secure (HTTPS)" if final_url.startswith('https://') else "Insecure (HTTP only)","mobile":"Mobile viewport configured" if re.search(r'<meta[^>]+name=["\']viewport["\']',html,re.I) else "Missing mobile viewport tag","title":"Present" if title and len(title.group(1).strip())>=15 else "Missing / weak title","meta_desc":"Present" if description and len(description.group(1).strip())>=30 else "Missing / too short","schema":"LocalBusiness detected" if re.search(r'["\']@type["\']\s*:\s*["\'](?:LocalBusiness|Plumber|HVACBusiness)',html,re.I) else "Missing LocalBusiness schema","speed":f"{round(time.time()-start,2)}s","nap":"Phone verified on site" if digits and digits in re.sub(r"\D",'',html) else "Phone mismatch / missing on site","landing":"Local landing signals detected" if re.search(r'(?:areas?|service-area|locations?)',html,re.I) else "No visible local area pages"}
+        return {"_html":html,"https":"Secure (HTTPS)" if final_url.startswith('https://') else "Insecure (HTTP only)","mobile":"Mobile viewport configured" if re.search(r'<meta[^>]+name=["\']viewport["\']',html,re.I) else "Missing mobile viewport tag","title":"Present" if title and len(title.group(1).strip())>=15 else "Missing / weak title","meta_desc":"Present" if description and len(description.group(1).strip())>=30 else "Missing / too short","schema":"LocalBusiness detected" if re.search(r'["\']@type["\']\s*:\s*["\'](?:LocalBusiness|Plumber|HVACBusiness)',html,re.I) else "Missing LocalBusiness schema","speed":f"{round(time.time()-start,2)}s","nap":"Phone verified on site" if digits and digits in re.sub(r"\D",'',html) else "Phone mismatch / missing on site","landing":"Local landing signals detected" if re.search(r'(?:areas?|service-area|locations?)',html,re.I) else "No visible local area pages"}
     except Exception as exc: return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":f"Failed: {type(exc).__name__}"}
 def make_lead(result,category,town,state,country,query,ranking="Not available from this search provider"):
     text=' '.join((result.get('title',''),result.get('snippet',''))); name=_business_name(result.get('title',''),result.get('url','')); phone=_phone(text); email=_email(text); website=result.get('url','') or 'None found'; rating=_rating(text); reviews=_reviews(text); issues=[]
     if reviews==0: issues.append('zero visible reviews')
     elif reviews<10: issues.append('low review count')
     if website=='None found': issues.append('no website found')
-    audit=_audit_website(website,phone,town); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
+    audit=dict(_audit_website(website,phone,town)); page_html=audit.pop('_html',''); name=choose_business_name(result.get('title',''),result.get('url',''),page_html,category,town,state,country); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
     return LocalBusinessLead(name,town,state,country,business_category=category,phone=phone,email=email,website=website,trade_type=category,map_pack_ranking=ranking,website_https_status=audit['https'],mobile_friendly_status=audit['mobile'],page_title_status=audit['title'],meta_description_status=audit['meta_desc'],localbusiness_schema_status=audit['schema'],site_response_time=audit['speed'],nap_consistency_status=audit['nap'],local_landing_pages_status=audit['landing'],seo_opportunity_level=level,seo_opportunity_summary='; '.join(issues) or 'No major website issue detected',rating=rating or 0,reviews=reviews,issues=', '.join(issues),priority=level,contact_method='Email' if email!='Not found' else 'Phone',date_researched=str(date.today()),pitch_hook=f"Your {category} business has an opportunity to become more visible in {town}.",source_url=result.get('url',''),search_query=query)
 def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None):
     if not all(value.strip() for value in (category,town,state,country,api_key)): raise ValueError('Category, town, state, country, and search API key are required')
