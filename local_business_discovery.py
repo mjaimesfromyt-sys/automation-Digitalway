@@ -39,7 +39,7 @@ def _relevant_business(lead, category: str, evidence: str = "") -> bool:
     words = [word for word in re.findall(r"[a-z0-9]+", category.lower()) if len(word) > 3]
     required = CATEGORY_SYNONYMS.get(category.strip().lower(), set(words))
     hits = sum(1 for word in required if word in normalized.replace(" ", "") or re.search(rf"\b{re.escape(word)}\b", normalized))
-    return hits >= (2 if len(required) > 1 else 1)
+    return hits >= 1 if required else True
 
 
 AGGREGATOR_DOMAINS = {
@@ -67,11 +67,39 @@ def _is_aggregator(url: str, title: str) -> bool:
 
 
 def _query_variations(category: str, town: str, state: str, country: str, mode: str, radius_km: int, suburbs: list[str]) -> list[str]:
-    locations = [town] + suburbs if mode.lower() == "deep" else [town]; terms = [category]
-    if mode.lower() in {"standard", "deep"}: terms += [f"{category} services", f"{category} company", f"{category} contractor"]
-    queries = [f'"{term}" "{location}" "{state}" "{country}" business' for location in locations for term in terms]
-    if mode.lower() == "deep": queries += [f'"{category}" near "{town}" within {radius_km} km {country}', f'best "{category}" {town} {state} {country}']
+    mode = mode.lower()
+    terms = [category] if mode == "quick" else [category, f"{category} company", f"{category} services", f"{category} agency", f"{category} business", f"local {category}"]
+    queries = [f"{term} {town} {state} {country}" for term in terms]
+    if mode != "quick":
+        queries += [f"{category} near {town} {state}", f"{category} within {radius_km} km of {town} {state}", f"{category} {town} contact phone"]
+    for suburb in suburbs:
+        queries += [f"{category} {suburb} {state}", f"{category} company {suburb} {state}"]
     return list(dict.fromkeys(queries))
+
+
+def nearby_suburbs(town: str, state: str, country: str, radius_km: int, limit: int = 15) -> list[str]:
+    """Real nearby suburbs/towns from OpenStreetMap, closest first. Returns [] if the lookup fails."""
+    headers = {"User-Agent": "LocalCitationAutomation/1.0"}
+    try:
+        url = "https://nominatim.openstreetmap.org/search?" + urlencode({"q": f"{town}, {state}, {country}", "format": "json", "limit": 1})
+        with urlopen(Request(url, headers=headers), timeout=10) as response:
+            places = json.loads(response.read().decode("utf-8"))
+        if not places: return []
+        lat, lon = float(places[0]["lat"]), float(places[0]["lon"])
+        query = f'[out:json][timeout:20];node(around:{radius_km * 1000},{lat},{lon})[place~"^(suburb|town|village|city)$"][name];out;'
+        elements = None
+        for server in ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"):
+            try:
+                with urlopen(Request(server, data=urlencode({"data": query}).encode(), headers=headers), timeout=25) as response:
+                    elements = json.loads(response.read().decode("utf-8")).get("elements", []); break
+            except Exception:
+                continue
+        if not elements: return []
+        elements.sort(key=lambda e: (e["lat"] - lat) ** 2 + (e["lon"] - lon) ** 2)
+        names = [e["tags"]["name"] for e in elements if e["tags"]["name"].strip().lower() != town.strip().lower()]
+        return list(dict.fromkeys(names))[:limit]
+    except Exception:
+        return []
 
 LEAD_COLUMNS = ["Lead #", "Business Name", "Business Category", "Full Address", "Town", "State", "Country", "Phone", "Email", "Website", "Google Maps URL", "Social Media URLs", "GBP Claimed Status", "Last Review Date", "Owner Name", "Years in Business", "Trade Type", "Current Map Pack Ranking", "Est. Google Rating", "Est. Google Reviews", "Top GBP Issues", "Priority", "Research Round", "Best Contact Method", "Outreach Status", "Lead Source", "Date Discovered", "Website HTTPS Status", "Mobile-Friendly Status", "Page Title Status", "Meta Description Status", "LocalBusiness Schema Status", "Site Response Time (sec)", "NAP Consistency Status", "Local Landing Pages Status", "SEO Opportunity Level", "SEO Opportunity Summary", "Pitch Hook", "Source URL", "Search Query"]
 
@@ -113,7 +141,7 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
 def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None):
     if not all(value.strip() for value in (category,town,state,country,api_key)): raise ValueError('Category, town, state, country, and search API key are required')
     if mode.lower() not in {'quick','standard','deep'}: raise ValueError('Search mode must be Quick, Standard, or Deep')
-    search=tavily_search if provider.lower()=='tavily' else brave_search; queries=_query_variations(category,town,state,country,mode,radius_km,suburbs or [])[:max_queries or {'quick':2,'standard':6,'deep':20}[mode.lower()]]; leads=[];errors=[];seen=set();rejected=0
+    search=tavily_search if provider.lower()=='tavily' else brave_search; queries=_query_variations(category,town,state,country,mode,radius_km,suburbs or [])[:max_queries or {'quick':3,'standard':12,'deep':40}[mode.lower()]]; leads=[];errors=[];seen=set();rejected=0
     for query in queries:
         if cancelled and cancelled(): break
         try: results=search(api_key,query,state,min(20,max(10,target)))
@@ -124,8 +152,7 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
             if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; continue
             lead=make_lead(result,category,town,state,country,query,str(result.get('map_pack_ranking','Not available from this search provider')))
             if not _relevant_business(lead,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
-            if lead.rating and lead.rating>3: continue
-            key=(re.sub(r'[^a-z0-9]','',lead.business_name.lower()),normalize_domain(lead.website))
+            domain=normalize_domain(lead.website); key=domain or re.sub(r'[^a-z0-9]','',lead.business_name.lower())
             if key in seen: continue
             seen.add(key);leads.append(lead)
             if progress: progress(f'Qualified {len(leads)}/{target}: {lead.business_name}',len(leads),{'candidates':len(leads)+rejected,'rejected':rejected,'queries':len(queries)})

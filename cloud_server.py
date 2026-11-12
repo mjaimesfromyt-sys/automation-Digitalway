@@ -95,7 +95,12 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
             job.update(message=message, current=count)
             if metrics:
                 job["metrics"] = metrics; job["diagnostics"].update(metrics)
-        suburbs = [f"{item.town} nearby", f"{item.town} surrounding suburbs"] if item.expand_suburbs else []
+        suburbs: list[str] = []
+        if item.expand_suburbs and item.mode != "quick":
+            from local_business_discovery import nearby_suburbs
+            job.update(message="Finding nearby suburbs")
+            suburbs = nearby_suburbs(item.town, item.state, item.country, item.radius_km, limit=15 if item.mode == "deep" else 5)
+            job["diagnostics"]["suburbs"] = suburbs
         leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs)
         job["diagnostics"]["qualified"] = len(leads)
         job.update(status="completed", message=f"Found {len(leads)} local business lead(s)", current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
