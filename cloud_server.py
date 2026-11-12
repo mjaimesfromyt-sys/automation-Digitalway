@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import threading
@@ -18,6 +19,7 @@ app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_credentials=Tru
 TOKEN = os.getenv("CLOUD_API_TOKEN", "")
 AGENTS: dict[str, dict[str, Any]] = {}
 JOBS: dict[str, dict[str, Any]] = {}
+logger = logging.getLogger("local_citation.discovery")
 
 
 def require_token(authorization: str | None = Header(default=None)) -> None:
@@ -41,6 +43,9 @@ class OnlineBusinessSearch(BaseModel):
     country: str = Field(min_length=1, max_length=80)
     provider: str = Field(default="Tavily", pattern=r"^(Tavily|Brave)$")
     target: int = Field(default=25, ge=1, le=200)
+    mode: str = Field(default="standard", pattern=r"^(quick|standard|deep)$")
+    radius_km: int = Field(default=10, ge=5, le=50)
+    expand_suburbs: bool = False
 
 
 class JobCreate(BaseModel):
@@ -70,19 +75,20 @@ def dashboard_js() -> Any:
     return Response((ROOT / "dashboard.js").read_bytes(), media_type="application/javascript")
 
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "cloud-api"}
-
-
 def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
     job = JOBS[job_id]
-    job.update(status="running", message="Searching for local businesses", current=0, total=item.target)
+    job.update(status="running", message="Searching for local businesses", current=0, total=item.target, diagnostics={"search_id": job_id, "mode": item.mode, "target": item.target, "radius_km": item.radius_km, "expand_suburbs": item.expand_suburbs, "queries": [], "provider_requests": 0, "candidates": 0, "rejected": 0, "qualified": 0})
+    logger.info("search_id=%s mode=%s target=%s radius_km=%s expand_suburbs=%s provider=%s", job_id, item.mode, item.target, item.radius_km, item.expand_suburbs, item.provider)
     try:
         from local_business_discovery import discover_local_businesses, LEAD_COLUMNS
-        def progress(message: str, count: int) -> None:
+        def progress(message: str, count: int, metrics: dict[str, Any] | None = None) -> None:
             job.update(message=message, current=count)
-        leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress)
+            if metrics:
+                job["metrics"] = metrics
+                job["diagnostics"].update(metrics)
+        suburbs = [f"{item.town} nearby", f"{item.town} surrounding suburbs"] if item.expand_suburbs else []
+        leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs)
+        job["diagnostics"]["qualified"] = len(leads)
         job.update(status="completed", message=f"Found {len(leads)} local business lead(s)", current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
     except Exception as exc:
         job.update(status="failed", message=f"Online business discovery failed: {type(exc).__name__}: {exc}", error=f"{type(exc).__name__}: {exc}")
@@ -96,6 +102,11 @@ def online_businesses(item: OnlineBusinessSearch) -> dict[str, Any]:
     JOBS[job_id] = {"id": job_id, "kind": "local_businesses", "status": "queued", "message": "Queued", "current": 0, "total": item.target, "events": []}
     threading.Thread(target=run_online_business_search, args=(job_id, item), daemon=True).start()
     return JOBS[job_id]
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "service": "cloud-api"}
 
 
 @app.post("/api/agents/register", dependencies=[Depends(require_token)])

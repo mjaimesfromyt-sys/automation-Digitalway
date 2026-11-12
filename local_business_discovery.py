@@ -12,13 +12,13 @@ from openpyxl.styles import Font, PatternFill
 from tavily import TavilyClient
 
 
-def tavily_search(api_key: str, query: str, country: str) -> list[dict[str, str]]:
-    response = TavilyClient(api_key=api_key).search(query=query, search_depth="basic", max_results=10)
+def tavily_search(api_key: str, query: str, country: str, max_results: int = 10) -> list[dict[str, str]]:
+    response = TavilyClient(api_key=api_key).search(query=query, search_depth="advanced", max_results=max_results)
     return [{"title": item.get("title", ""), "url": item.get("url", ""), "snippet": item.get("content", "")} for item in response.get("results", [])]
 
 
-def brave_search(api_key: str, query: str, country: str) -> list[dict[str, str]]:
-    request = Request("https://api.search.brave.com/res/v1/web/search?" + urlencode({"q": query, "count": 10}), headers={"Accept": "application/json", "X-Subscription-Token": api_key, "User-Agent": "LocalCitationAutomation/1.0"})
+def brave_search(api_key: str, query: str, country: str, max_results: int = 10) -> list[dict[str, str]]:
+    request = Request("https://api.search.brave.com/res/v1/web/search?" + urlencode({"q": query, "count": max_results}), headers={"Accept": "application/json", "X-Subscription-Token": api_key, "User-Agent": "LocalCitationAutomation/1.0"})
     with urlopen(request, timeout=20) as response:
         data = json.loads(response.read().decode("utf-8"))
     return [{"title": item.get("title", ""), "url": item.get("url", ""), "snippet": item.get("description", "")} for item in data.get("web", {}).get("results", [])]
@@ -27,6 +27,31 @@ def brave_search(api_key: str, query: str, country: str) -> list[dict[str, str]]
 def normalize_domain(url: str) -> str:
     host = (urlparse(url if "://" in url else "https://" + url).hostname or "").lower().removeprefix("www.")
     return host.rstrip(".")
+
+CATEGORY_SYNONYMS = {
+    "swimming pool contractor": {"swimming", "pool", "pools", "poolbuilder", "poolbuilders", "poolconstruction", "poolinstallation"},
+    "digital marketing": {"digital", "marketing", "seo", "search", "advertising", "agency"},
+}
+
+
+def _relevant_business(lead, category: str, evidence: str = "") -> bool:
+    text = f"{lead.business_name} {evidence}".lower()
+    normalized = re.sub(r"[^a-z0-9 ]", " ", text)
+    words = [word for word in re.findall(r"[a-z0-9]+", category.lower()) if len(word) > 3]
+    required = CATEGORY_SYNONYMS.get(category.strip().lower(), set(words))
+    hits = sum(1 for word in required if word in normalized.replace(" ", "") or re.search(rf"\b{re.escape(word)}\b", normalized))
+    return hits >= (2 if len(required) > 1 else 1)
+
+
+def _query_variations(category: str, town: str, state: str, country: str, mode: str, radius_km: int, suburbs: list[str]) -> list[str]:
+    locations = [town] + suburbs if mode.lower() == "deep" else [town]
+    terms = [category]
+    if mode.lower() in {"standard", "deep"}:
+        terms += [f"{category} services", f"{category} company", f"{category} contractor"]
+    queries = [f'"{term}" "{location}" "{state}" "{country}" business' for location in locations for term in terms]
+    if mode.lower() == "deep":
+        queries += [f'"{category}" near "{town}" within {radius_km} km {country}', f'best "{category}" {town} {state} {country}']
+    return list(dict.fromkeys(queries))
 
 LEAD_COLUMNS = ["Lead #", "Business Name", "Business Category", "Full Address", "Town", "State", "Country", "Phone", "Email", "Website", "Google Maps URL", "Social Media URLs", "GBP Claimed Status", "Last Review Date", "Owner Name", "Years in Business", "Trade Type", "Current Map Pack Ranking", "Est. Google Rating", "Est. Google Reviews", "Top GBP Issues", "Priority", "Research Round", "Best Contact Method", "Outreach Status", "Lead Source", "Date Discovered", "Website HTTPS Status", "Mobile-Friendly Status", "Page Title Status", "Meta Description Status", "LocalBusiness Schema Status", "Site Response Time (sec)", "NAP Consistency Status", "Local Landing Pages Status", "SEO Opportunity Level", "SEO Opportunity Summary", "Pitch Hook", "Source URL", "Search Query"]
 
@@ -59,21 +84,26 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
     if reviews==0: issues.append('zero visible reviews')
     elif reviews<10: issues.append('low review count')
     if website=='None found': issues.append('no website found')
-    audit=_audit_website(website,phone,town); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; level='VERY HIGH' if len(issues)>=5 or (reviews==0 and website=='None found') else 'HIGH' if len(issues)>=3 else 'MEDIUM'
+    audit=_audit_website(website,phone,town); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
     return LocalBusinessLead(name,town,state,country,business_category=category,phone=phone,email=email,website=website,trade_type=category,map_pack_ranking=ranking,website_https_status=audit['https'],mobile_friendly_status=audit['mobile'],page_title_status=audit['title'],meta_description_status=audit['meta_desc'],localbusiness_schema_status=audit['schema'],site_response_time=audit['speed'],nap_consistency_status=audit['nap'],local_landing_pages_status=audit['landing'],seo_opportunity_level=level,seo_opportunity_summary='; '.join(issues) or 'No major website issue detected',rating=rating or 0,reviews=reviews,issues=', '.join(issues),priority=level,contact_method='Email' if email!='Not found' else 'Phone',date_researched=str(date.today()),pitch_hook=f"Your {category} business has an opportunity to become more visible in {town}.",source_url=result.get('url',''),search_query=query)
-def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None):
+def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None):
     if not all(value.strip() for value in (category,town,state,country,api_key)): raise ValueError('Category, town, state, country, and search API key are required')
-    search=tavily_search if provider.lower()=='tavily' else brave_search; leads=[]; errors=[]; seen=set()
-    for query in (f'"{category}" "{town}" "{state}" "{country}" business',f'{category} companies near {town} {state} {country}'):
+    if mode.lower() not in {'quick','standard','deep'}: raise ValueError('Search mode must be Quick, Standard, or Deep')
+    search=tavily_search if provider.lower()=='tavily' else brave_search; queries=_query_variations(category,town,state,country,mode,radius_km,suburbs or [])[:max_queries or {'quick':2,'standard':6,'deep':20}[mode.lower()]]; leads=[];errors=[];seen=set();rejected=0
+    for query in queries:
         if cancelled and cancelled(): break
-        try: results=search(api_key,query,state)
-        except Exception as exc: errors.append(f'Search failed: {type(exc).__name__}: {exc}'); continue
+        try: results=search(api_key,query,state,min(20,max(10,target)))
+        except TypeError: results=search(api_key,query,state)
+        except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
         for result in results:
+            if cancelled and cancelled(): break
             lead=make_lead(result,category,town,state,country,query,str(result.get('map_pack_ranking','Not available from this search provider')))
+            if not _relevant_business(lead,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
             if not lead.rating or lead.rating>3: continue
-            key=re.sub(r'[^a-z0-9]','',lead.business_name.lower()) or normalize_domain(lead.source_url)
+            key=(re.sub(r'[^a-z0-9]','',lead.business_name.lower()),normalize_domain(lead.website))
             if key in seen: continue
-            seen.add(key); leads.append(lead)
-            if progress: progress(f'Found {len(leads)}/{target}: {lead.business_name}',len(leads))
-            if len(leads)>=target: return leads,errors
+            seen.add(key);leads.append(lead)
+            if progress: progress(f'Qualified {len(leads)}/{target}: {lead.business_name}',len(leads),{'candidates':len(leads)+rejected,'rejected':rejected,'queries':len(queries)})
+            if len(leads)>=target:return leads,errors
+    if len(leads)<target: errors.append(f'Only {len(leads)} qualified businesses found after {len(queries)} search queries; {rejected} unrelated result(s) rejected')
     return leads,errors
