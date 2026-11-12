@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import secrets
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 
@@ -9,6 +10,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+ROOT = Path(__file__).resolve().parent
 app = FastAPI(title="Local Citation Automation Cloud API", version="0.1.0")
 _origins = [value.strip() for value in os.getenv("CLOUD_CORS_ORIGINS", "http://localhost:3000").split(",") if value.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
@@ -31,6 +33,12 @@ class AgentRegistration(BaseModel):
     version: str = Field(default="0.1.0", max_length=40)
 
 
+class JobCreate(BaseModel):
+    agent_id: str = Field(min_length=3, max_length=120)
+    kind: str = Field(pattern=r"^(local_businesses|directories)$")
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
 class JobEvent(BaseModel):
     job_id: str = Field(min_length=3, max_length=120)
     status: str = Field(min_length=1, max_length=40)
@@ -38,6 +46,18 @@ class JobEvent(BaseModel):
     current: int = Field(default=0, ge=0)
     total: int | None = Field(default=None, ge=0)
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard() -> Any:
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse((ROOT / "dashboard.html").read_text(encoding="utf-8"))
+
+
+@app.get("/dashboard.js", include_in_schema=False)
+def dashboard_js() -> Any:
+    from fastapi.responses import Response
+    return Response((ROOT / "dashboard.js").read_bytes(), media_type="application/javascript")
 
 
 @app.get("/health")
@@ -65,11 +85,29 @@ def agents() -> list[dict[str, Any]]:
     return list(AGENTS.values())
 
 
+@app.post("/api/jobs/create", dependencies=[Depends(require_token)])
+def create_job(item: JobCreate) -> dict[str, Any]:
+    if item.agent_id not in AGENTS:
+        raise HTTPException(404, "Agent is not registered")
+    job_id = f"job-{secrets.token_urlsafe(12)}"
+    JOBS[job_id] = {"id": job_id, "agent_id": item.agent_id, "kind": item.kind, "parameters": item.parameters, "status": "queued", "message": "Queued", "current": 0, "total": item.parameters.get("target"), "events": []}
+    return JOBS[job_id]
+
+
+@app.get("/api/agents/{agent_id}/commands", dependencies=[Depends(require_token)])
+def agent_commands(agent_id: str) -> list[dict[str, Any]]:
+    if agent_id not in AGENTS:
+        raise HTTPException(404, "Agent is not registered")
+    return [job for job in JOBS.values() if job.get("agent_id") == agent_id and job.get("status") == "queued"]
+
+
 @app.post("/api/jobs/events", dependencies=[Depends(require_token)])
 def job_event(item: JobEvent) -> dict[str, Any]:
     job = JOBS.setdefault(item.job_id, {"id": item.job_id, "events": []})
     event = item.model_dump()
     job.update(status=item.status, message=item.message, current=item.current, total=item.total, updated_at=datetime.now(timezone.utc).isoformat())
+    if item.payload:
+        job["payload"] = item.payload
     job["events"].append(event)
     job["events"] = job["events"][-200:]
     return job
