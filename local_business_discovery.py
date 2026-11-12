@@ -1,14 +1,32 @@
 from __future__ import annotations
+import json
 import re
 import time
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
-from opportunity_discovery import brave_search, normalize_domain, tavily_search
+from tavily import TavilyClient
+
+
+def tavily_search(api_key: str, query: str, country: str) -> list[dict[str, str]]:
+    response = TavilyClient(api_key=api_key).search(query=query, search_depth="basic", max_results=10)
+    return [{"title": item.get("title", ""), "url": item.get("url", ""), "snippet": item.get("content", "")} for item in response.get("results", [])]
+
+
+def brave_search(api_key: str, query: str, country: str) -> list[dict[str, str]]:
+    request = Request("https://api.search.brave.com/res/v1/web/search?" + urlencode({"q": query, "count": 10}), headers={"Accept": "application/json", "X-Subscription-Token": api_key, "User-Agent": "LocalCitationAutomation/1.0"})
+    with urlopen(request, timeout=20) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    return [{"title": item.get("title", ""), "url": item.get("url", ""), "snippet": item.get("description", "")} for item in data.get("web", {}).get("results", [])]
+
+
+def normalize_domain(url: str) -> str:
+    host = (urlparse(url if "://" in url else "https://" + url).hostname or "").lower().removeprefix("www.")
+    return host.rstrip(".")
 
 LEAD_COLUMNS = ["Lead #", "Business Name", "Business Category", "Full Address", "Town", "State", "Country", "Phone", "Email", "Website", "Google Maps URL", "Social Media URLs", "GBP Claimed Status", "Last Review Date", "Owner Name", "Years in Business", "Trade Type", "Current Map Pack Ranking", "Est. Google Rating", "Est. Google Reviews", "Top GBP Issues", "Priority", "Research Round", "Best Contact Method", "Outreach Status", "Lead Source", "Date Discovered", "Website HTTPS Status", "Mobile-Friendly Status", "Page Title Status", "Meta Description Status", "LocalBusiness Schema Status", "Site Response Time (sec)", "NAP Consistency Status", "Local Landing Pages Status", "SEO Opportunity Level", "SEO Opportunity Summary", "Pitch Hook", "Source URL", "Search Query"]
 
