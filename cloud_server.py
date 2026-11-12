@@ -10,7 +10,6 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from local_business_discovery import discover_local_businesses
 
 ROOT = Path(__file__).resolve().parent
 app = FastAPI(title="Local Citation Automation Cloud API", version="0.1.0")
@@ -80,10 +79,10 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
     job = JOBS[job_id]
     job.update(status="running", message="Searching for local businesses", current=0, total=item.target)
     try:
+        from local_business_discovery import discover_local_businesses, LEAD_COLUMNS
         def progress(message: str, count: int) -> None:
             job.update(message=message, current=count)
         leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress)
-        from local_business_discovery import LEAD_COLUMNS
         job.update(status="completed", message=f"Found {len(leads)} local business lead(s)", current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
     except Exception as exc:
         job.update(status="failed", message="Online business discovery failed", error=f"{type(exc).__name__}: {exc}")
