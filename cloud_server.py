@@ -72,12 +72,12 @@ class JobEvent(BaseModel):
 @app.get("/dashboard", include_in_schema=False)
 def dashboard() -> Any:
     from fastapi.responses import HTMLResponse
-    return HTMLResponse((ROOT / "dashboard.html").read_text(encoding="utf-8"))
+    return HTMLResponse((ROOT / "dashboard.html").read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/dashboard.js", include_in_schema=False)
 def dashboard_js() -> Any:
-    return Response((ROOT / "dashboard.js").read_bytes(), media_type="application/javascript")
+    return Response((ROOT / "dashboard.js").read_bytes(), media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/health")
@@ -128,16 +128,32 @@ def export_csv(job_id: str) -> Any:
     return Response(output.getvalue(), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=local-business-leads-{job_id}.csv"})
 
 
+def _xlsx_response(rows: list[dict[str, Any]], name: str) -> Response:
+    from local_business_discovery import LEAD_COLUMNS
+    columns = list(LEAD_COLUMNS) + [key for row in rows for key in row if key not in LEAD_COLUMNS]
+    columns = list(dict.fromkeys(columns))
+    book = Workbook(); sheet = book.active; sheet.title = "Leads"; sheet.append(columns)
+    for row in rows: sheet.append([row.get(column, "") if isinstance(row.get(column, ""), (str, int, float, bool)) or row.get(column) is None else str(row.get(column)) for column in columns])
+    for cell in sheet[1]: cell.font = Font(bold=True)
+    sheet.freeze_panes = "A2"; sheet.auto_filter.ref = sheet.dimensions; buffer = BytesIO(); book.save(buffer)
+    return Response(buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename={name}"})
+
+
+class ExportRequest(BaseModel):
+    rows: list[dict[str, Any]] = Field(max_length=5000)
+
+
+@app.post("/api/export.xlsx", dependencies=[Depends(require_token)], include_in_schema=False)
+def export_rows_xlsx(item: ExportRequest) -> Any:
+    if not item.rows: raise HTTPException(400, "No rows to export")
+    return _xlsx_response(item.rows, "local-business-leads.xlsx")
+
+
 @app.get("/api/jobs/{job_id}/export.xlsx", dependencies=[Depends(require_token)], include_in_schema=False)
 def export_xlsx(job_id: str) -> Any:
-    from local_business_discovery import LEAD_COLUMNS
     job = JOBS.get(job_id)
     if not job or job.get("status") != "completed": raise HTTPException(409, "Job is not completed")
-    book=Workbook(); sheet=book.active; sheet.title="Leads"; sheet.append(LEAD_COLUMNS)
-    for row in job.get("export_rows", job.get("results", [])): sheet.append([row.get(column, "") for column in LEAD_COLUMNS])
-    for cell in sheet[1]: cell.font=Font(bold=True, color="FFFFFF")
-    sheet.freeze_panes="A2"; sheet.auto_filter.ref=sheet.dimensions; buffer=BytesIO(); book.save(buffer)
-    return Response(buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename=local-business-leads-{job_id}.xlsx"})
+    return _xlsx_response(job.get("export_rows", job.get("results", [])), f"local-business-leads-{job_id}.xlsx")
 
 
 @app.post("/api/agents/register", dependencies=[Depends(require_token)])
