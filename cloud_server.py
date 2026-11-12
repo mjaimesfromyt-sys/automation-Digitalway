@@ -80,7 +80,12 @@ def dashboard_js() -> Any:
     return Response((ROOT / "dashboard.js").read_bytes(), media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
-ASSETS = {"digitalway-logo.png", "digitalway-icon.png"}
+ASSETS = {"digitalway-logo.png", "digitalway-icon.png", "digitalway-favicon.png"}
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Any:
+    return Response((ROOT / "assets" / "favicon.ico").read_bytes(), media_type="image/x-icon", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/assets/{name}", include_in_schema=False)
