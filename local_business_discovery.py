@@ -169,7 +169,8 @@ def _site_name(html: str, declared_only: bool = False) -> list[str]:
     if not declared_only:
         title = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
         if title: candidates += re.split(r"\s+[|–—-]\s+|\s*[|–—]\s*", title.group(1))[::-1]
-    return [name for name in (_clean_name(c) for c in candidates) if name and not re.search(r"\blogo\b", name, re.I)]
+    parts = [part for c in candidates for part in re.split(r"\s+[|–—-]\s+|\s*[|–—]\s*", _clean_name(c))]
+    return [name for name in (_clean_name(c) for c in parts) if name and not re.search(r"\blogo\b", name, re.I)]
 
 
 def _domain_name(url: str) -> str:
@@ -198,13 +199,165 @@ def _audit_website(url,phone,town):
         title=re.search(r"<title[^>]*>(.*?)</title>",html,re.I|re.S); description=re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',html,re.I|re.S); digits=re.sub(r"\D",'',phone)
         return {"_html":html,"https":"Secure (HTTPS)" if final_url.startswith('https://') else "Insecure (HTTP only)","mobile":"Mobile viewport configured" if re.search(r'<meta[^>]+name=["\']viewport["\']',html,re.I) else "Missing mobile viewport tag","title":"Present" if title and len(title.group(1).strip())>=15 else "Missing / weak title","meta_desc":"Present" if description and len(description.group(1).strip())>=30 else "Missing / too short","schema":"LocalBusiness detected" if re.search(r'["\']@type["\']\s*:\s*["\'](?:LocalBusiness|Plumber|HVACBusiness)',html,re.I) else "Missing LocalBusiness schema","speed":f"{round(time.time()-start,2)}s","nap":"Phone verified on site" if digits and digits in re.sub(r"\D",'',html) else "Phone mismatch / missing on site","landing":"Local landing signals detected" if re.search(r'(?:areas?|service-area|locations?)',html,re.I) else "No visible local area pages"}
     except Exception as exc: return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":f"Failed: {type(exc).__name__}"}
+COUNTRY_REGIONS = {"australia": "AU", "new zealand": "NZ", "united states": "US", "usa": "US", "united states of america": "US", "united kingdom": "GB", "uk": "GB", "england": "GB", "canada": "CA", "philippines": "PH", "ireland": "IE", "singapore": "SG", "india": "IN", "south africa": "ZA"}
+JUNK_EMAIL = re.compile(r"\.(?:png|jpe?g|gif|svg|webp|css|js)$|@(?:\d+x|example\.|domain\.|email\.|yourdomain|sentry|wixpress|.*\.wix\.com)|^(?:name|your|user|username|email|john|jane)@", re.I)
+AU_ADDRESS = re.compile(r"((?:(?:Level|Suite|Unit|Shop)\s+\d+[A-Za-z]?,?\s+)?\d+[A-Za-z]?(?:[-/]\d+[A-Za-z]?)?\s+[A-Z][A-Za-z' ]{1,40}?\s(?:Street|St|Road|Rd|Avenue|Ave|Drive|Dr|Highway|Hwy|Parade|Pde|Court|Ct|Place|Pl|Lane|Ln|Boulevard|Blvd|Way|Crescent|Cres|Terrace|Tce|Close|Esplanade|Grove|Circuit|Cct)\.?,?\s+[A-Z][A-Za-z ]{1,30}?,?\s+(?:VIC|NSW|QLD|WA|SA|TAS|ACT|NT)\s+\d{4})")
+
+
+def _region(country: str) -> str | None:
+    value = (country or "").strip()
+    return value.upper() if len(value) == 2 else COUNTRY_REGIONS.get(value.lower())
+
+
+def _format_phone(raw: str, region: str | None) -> str:
+    """Validate and format a phone number; returns '' when it isn't a real phone number."""
+    import phonenumbers
+    raw = (raw or "").strip()
+    attempts = [raw]
+    digits = re.sub(r"\D", "", raw)
+    if not raw.startswith("+") and region:
+        code = str(phonenumbers.country_code_for_region(region))
+        if digits.startswith(code) and len(digits) > len(code) + 6: attempts.append("+" + digits)
+    for attempt in attempts:
+        try: number = phonenumbers.parse(attempt, region)
+        except Exception: continue
+        if phonenumbers.is_valid_number(number):
+            local = region and phonenumbers.region_code_for_number(number) == region
+            return phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.NATIONAL if local else phonenumbers.PhoneNumberFormat.INTERNATIONAL)
+    return ""
+
+
+def _decode_cfemail(encoded: str) -> str:
+    try:
+        key = int(encoded[:2], 16); return "".join(chr(int(encoded[i:i + 2], 16) ^ key) for i in range(2, len(encoded), 2))
+    except ValueError: return ""
+
+
+def _visible_text(html: str) -> str:
+    import html as _html
+    text = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", html)
+    text = re.sub(r"(?i)<br\s*/?>|</(?:p|div|li|h\d|span|a|td)>", "\n", text)
+    return _html.unescape(re.sub(r"<[^>]+>", " ", text))
+
+
+def _jsonld_items(html: str) -> list[dict]:
+    items, stack = [], []
+    for block in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html, re.I | re.S):
+        try: stack.append(json.loads(block.strip()))
+        except Exception: continue
+    while stack:
+        item = stack.pop()
+        if isinstance(item, list): stack.extend(item)
+        elif isinstance(item, dict):
+            items.append(item)
+            for value in item.values():
+                if isinstance(value, (list, dict)): stack.append(value)
+    return items
+
+
+def extract_contacts(html: str, country: str = "", website: str = "") -> dict[str, str]:
+    """Phone, email and address found in a web page. Missing values are ''."""
+    import html as _html
+    from urllib.parse import unquote
+    region = _region(country); phones: list[str] = []; emails: list[str] = []; addresses: list[str] = []
+    items = _jsonld_items(html)
+    # 1) explicit links and structured data (most reliable)
+    phones += [unquote(_html.unescape(v)) for v in re.findall(r'href=["\']tel:([^"\']+)', html, re.I)]
+    phones += [str(i["telephone"]) for i in items if isinstance(i.get("telephone"), (str, int))]
+    emails += [unquote(_html.unescape(v)).split("?")[0] for v in re.findall(r'href=["\']mailto:([^"\']+)', html, re.I)]
+    emails += [_decode_cfemail(v) for v in re.findall(r'data-cfemail=["\']([0-9a-fA-F]+)', html)]
+    emails += [_decode_cfemail(v) for v in re.findall(r'/cdn-cgi/l/email-protection#([0-9a-fA-F]+)', html)]
+    emails += [str(i["email"]).removeprefix("mailto:") for i in items if isinstance(i.get("email"), str)]
+    for item in items:
+        address = item.get("address")
+        if isinstance(address, dict):
+            parts = [address.get(k) for k in ("streetAddress", "addressLocality", "addressRegion", "postalCode")]
+            if address.get("streetAddress"): addresses.append(", ".join(str(p).strip() for p in parts if p))
+        elif isinstance(address, str) and re.search(r"\d", address): addresses.append(address)
+    # 2) visible page text
+    text = _visible_text(html)
+    try:
+        import phonenumbers
+        for match in phonenumbers.PhoneNumberMatcher(text, region or "AU", leniency=phonenumbers.Leniency.VALID):
+            context = text[max(0, match.start - 12):match.start].lower()
+            if not re.search(r"\b(?:abn|acn|licen[cs]e|lic\.?|reg\.?|no\.)\s*[:#]?\s*$", context): phones.append(match.raw_string)
+    except Exception:
+        pass
+    emails += re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}", text)
+    addresses += [re.sub(r"\s+", " ", a) for a in AU_ADDRESS.findall(text)]
+    # clean up, keep first valid of each
+    phone = next((f for f in (_format_phone(p, region) for p in phones) if f), "")
+    clean = [e.strip().strip(".").lower() for e in emails if e and "@" in e]
+    clean = [e for e in dict.fromkeys(clean) if re.fullmatch(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", e) and not JUNK_EMAIL.search(e)]
+    domain = normalize_domain(website) if website else ""
+    clean.sort(key=lambda e: (not (domain and e.endswith("@" + domain)), not re.match(r"(?:hello|info|enquiries|contact|admin|office|sales)@", e)))
+    return {"phone": phone, "email": clean[0] if clean else "", "address": addresses[0].strip(" ,") if addresses else ""}
+
+
+def _fetch_html(url: str, timeout: int = 6) -> str:
+    try:
+        with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0 CitationLeadAuditor/1.0"}), timeout=timeout) as response:
+            return response.read(400000).decode("utf-8", "ignore")
+    except Exception:
+        return ""
+
+
+def _contact_page_url(html: str, base_url: str) -> str:
+    from urllib.parse import urljoin
+    base_host = normalize_domain(base_url)
+    links = re.findall(r'<a[^>]+href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', html, re.I | re.S)
+    scored = []
+    for href, label in links:
+        target = urljoin(base_url, href.strip()); label = re.sub(r"<[^>]+>", " ", label).lower()
+        if not target.startswith("http") or normalize_domain(target) != base_host: continue
+        path = urlparse(target).path.lower()
+        if re.search(r"contact", path) or "contact" in label: scored.append((0 if "contact" in path else 1, len(path), target))
+        elif re.search(r"about|location|find-us|get-in-touch", path): scored.append((2, len(path), target))
+    if scored: return sorted(scored)[0][2]
+    root = f"{urlparse(base_url).scheme or 'https'}://{urlparse(base_url).netloc}"
+    return root + "/contact" if urlparse(base_url).netloc else ""
+
+
+def find_contacts(website: str, first_html: str, country: str) -> dict[str, str]:
+    """Look for contact details on the page that was found, then the site's contact page,
+    then the homepage (and the homepage's contact link). Stops once phone and email are found."""
+    found = {"phone": "", "email": "", "address": "", "checked": "", "_html": ""}
+    if not website or website == "None found": return found
+    url = website if "://" in website else "https://" + website
+    parts = urlparse(url); root = f"{parts.scheme}://{parts.netloc}/"
+    checked: list[str] = []
+    norm = lambda u: u.split("#")[0].rstrip("/").lower()
+    def complete() -> bool: return bool(found["phone"] and found["email"])
+    def scan(page_url: str, html: str | None = None) -> str:
+        if not page_url or norm(page_url) in {norm(u) for u in checked} or len(checked) >= 4: return ""
+        html = html if html else _fetch_html(page_url)
+        checked.append(page_url); found["_html"] += html or ""
+        for key, value in extract_contacts(html, country, website).items():
+            if value and not found[key]: found[key] = value
+        return html
+    first = scan(url, first_html)
+    if not complete(): scan(_contact_page_url(first, url) if first else root + "contact")
+    if not complete():
+        home = scan(root)
+        if home and not complete(): scan(_contact_page_url(home, root))
+    found["checked"] = ", ".join(checked)
+    return found
+
+
 def make_lead(result,category,town,state,country,query,ranking="Not available from this search provider"):
     text=' '.join((result.get('title',''),result.get('snippet',''))); name=_business_name(result.get('title',''),result.get('url','')); phone=_phone(text); email=_email(text); website=result.get('url','') or 'None found'; rating=_rating(text); reviews=_reviews(text); issues=[]
     if reviews==0: issues.append('zero visible reviews')
     elif reviews<10: issues.append('low review count')
     if website=='None found': issues.append('no website found')
-    audit=dict(_audit_website(website,phone,town)); page_html=audit.pop('_html',''); name=choose_business_name(result.get('title',''),result.get('url',''),page_html,category,town,state,country); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
-    return LocalBusinessLead(name,town,state,country,business_category=category,phone=phone,email=email,website=website,trade_type=category,map_pack_ranking=ranking,website_https_status=audit['https'],mobile_friendly_status=audit['mobile'],page_title_status=audit['title'],meta_description_status=audit['meta_desc'],localbusiness_schema_status=audit['schema'],site_response_time=audit['speed'],nap_consistency_status=audit['nap'],local_landing_pages_status=audit['landing'],seo_opportunity_level=level,seo_opportunity_summary='; '.join(issues) or 'No major website issue detected',rating=rating or 0,reviews=reviews,issues=', '.join(issues),priority=level,contact_method='Email' if email!='Not found' else 'Phone',date_researched=str(date.today()),pitch_hook=f"Your {category} business has an opportunity to become more visible in {town}.",source_url=result.get('url',''),search_query=query)
+    audit=dict(_audit_website(website,phone,town)); page_html=audit.pop('_html','')
+    contacts=find_contacts(website,page_html,country) if website!='None found' else {}
+    region=_region(country)
+    if contacts.get('phone'): phone=contacts['phone']
+    elif phone!='Not found': phone=_format_phone(phone,region) or phone
+    email=contacts.get('email') or email; address=contacts.get('address') or 'Not found'
+    if contacts.get('phone') and audit.get('nap','').startswith('Phone mismatch'): audit['nap']='Phone verified on site'
+    name=choose_business_name(result.get('title',''),result.get('url',''),page_html+contacts.get('_html',''),category,town,state,country); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
+    return LocalBusinessLead(name,town,state,country,business_category=category,full_address=address,phone=phone,email=email,website=website,trade_type=category,map_pack_ranking=ranking,website_https_status=audit['https'],mobile_friendly_status=audit['mobile'],page_title_status=audit['title'],meta_description_status=audit['meta_desc'],localbusiness_schema_status=audit['schema'],site_response_time=audit['speed'],nap_consistency_status=audit['nap'],local_landing_pages_status=audit['landing'],seo_opportunity_level=level,seo_opportunity_summary='; '.join(issues) or 'No major website issue detected',rating=rating or 0,reviews=reviews,issues=', '.join(issues),priority=level,contact_method='Email' if email!='Not found' else 'Phone',date_researched=str(date.today()),pitch_hook=f"Your {category} business has an opportunity to become more visible in {town}.",source_url=result.get('url',''),search_query=query)
 def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None):
     if not all(value.strip() for value in (category,town,state,country,api_key)): raise ValueError('Category, town, state, country, and search API key are required')
     if mode.lower() not in {'quick','standard','deep'}: raise ValueError('Search mode must be Quick, Standard, or Deep')
@@ -217,10 +370,13 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
         for result in results:
             if cancelled and cancelled(): break
             if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; continue
-            lead=make_lead(result,category,town,state,country,query,str(result.get('map_pack_ranking','Not available from this search provider')))
-            if not _relevant_business(lead,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
-            domain=normalize_domain(lead.website); key=domain or re.sub(r'[^a-z0-9]','',lead.business_name.lower())
+            from types import SimpleNamespace
+            preview=SimpleNamespace(business_name=_business_name(result.get('title',''),result.get('url','')))
+            if not _relevant_business(preview,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
+            domain=normalize_domain(result.get('url','')); key=domain or re.sub(r'[^a-z0-9]','',preview.business_name.lower())
             if key in seen: continue
+            if progress: progress(f'Checking {domain or preview.business_name} for contact details',len(leads))
+            lead=make_lead(result,category,town,state,country,query,str(result.get('map_pack_ranking','Not available from this search provider')))
             seen.add(key);leads.append(lead)
             if progress: progress(f'Qualified {len(leads)}/{target}: {lead.business_name}',len(leads),{'candidates':len(leads)+rejected,'rejected':rejected,'queries':len(queries)})
             if len(leads)>=target:return leads,errors
