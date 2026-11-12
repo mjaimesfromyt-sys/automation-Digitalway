@@ -35,8 +35,7 @@ CATEGORY_SYNONYMS = {
 
 
 def _relevant_business(lead, category: str, evidence: str = "") -> bool:
-    text = f"{lead.business_name} {evidence}".lower()
-    normalized = re.sub(r"[^a-z0-9 ]", " ", text)
+    text = f"{lead.business_name} {evidence}".lower(); normalized = re.sub(r"[^a-z0-9 ]", " ", text)
     words = [word for word in re.findall(r"[a-z0-9]+", category.lower()) if len(word) > 3]
     required = CATEGORY_SYNONYMS.get(category.strip().lower(), set(words))
     hits = sum(1 for word in required if word in normalized.replace(" ", "") or re.search(rf"\b{re.escape(word)}\b", normalized))
@@ -44,13 +43,10 @@ def _relevant_business(lead, category: str, evidence: str = "") -> bool:
 
 
 def _query_variations(category: str, town: str, state: str, country: str, mode: str, radius_km: int, suburbs: list[str]) -> list[str]:
-    locations = [town] + suburbs if mode.lower() == "deep" else [town]
-    terms = [category]
-    if mode.lower() in {"standard", "deep"}:
-        terms += [f"{category} services", f"{category} company", f"{category} contractor"]
+    locations = [town] + suburbs if mode.lower() == "deep" else [town]; terms = [category]
+    if mode.lower() in {"standard", "deep"}: terms += [f"{category} services", f"{category} company", f"{category} contractor"]
     queries = [f'"{term}" "{location}" "{state}" "{country}" business' for location in locations for term in terms]
-    if mode.lower() == "deep":
-        queries += [f'"{category}" near "{town}" within {radius_km} km {country}', f'best "{category}" {town} {state} {country}']
+    if mode.lower() == "deep": queries += [f'"{category}" near "{town}" within {radius_km} km {country}', f'best "{category}" {town} {state} {country}']
     return list(dict.fromkeys(queries))
 
 LEAD_COLUMNS = ["Lead #", "Business Name", "Business Category", "Full Address", "Town", "State", "Country", "Phone", "Email", "Website", "Google Maps URL", "Social Media URLs", "GBP Claimed Status", "Last Review Date", "Owner Name", "Years in Business", "Trade Type", "Current Map Pack Ranking", "Est. Google Rating", "Est. Google Reviews", "Top GBP Issues", "Priority", "Research Round", "Best Contact Method", "Outreach Status", "Lead Source", "Date Discovered", "Website HTTPS Status", "Mobile-Friendly Status", "Page Title Status", "Meta Description Status", "LocalBusiness Schema Status", "Site Response Time (sec)", "NAP Consistency Status", "Local Landing Pages Status", "SEO Opportunity Level", "SEO Opportunity Summary", "Pitch Hook", "Source URL", "Search Query"]
@@ -67,8 +63,12 @@ def _email(text):
     match=re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}",text); return match.group(0) if match else "Not found"
 def _rating(text):
     values=[float(value) for value in re.findall(r"(?<![\d.])([0-5](?:\.\d{1,2})?)\s*(?:/\s*5|out of 5|stars?)",text,re.I)]; return max(values) if values else None
-def _reviews(text):
-    matches=re.findall(r"(?:([\d,]+)\s*(?:Google\s+)?reviews?|reviews?\s*[:\-]?\s*([\d,]+))",text,re.I); return max((int((a or b).replace(',','')) for a,b in matches),default=0)
+def _safe_int(value: object, default: int = 0) -> int:
+    try:
+        cleaned = re.sub(r"[^0-9]", "", str(value or "")); return int(cleaned) if cleaned else default
+    except (TypeError, ValueError): return default
+def _reviews(text: str) -> int:
+    matches=re.findall(r"(?:([\d,]+)\s*(?:Google\s+)?reviews?|reviews?\s*[:\-]?\s*([\d,]+))",text,re.I); return max((_safe_int(a or b) for a,b in matches),default=0)
 def _business_name(title,url):
     value=re.split(r"\s*[|–—-]\s*",title,maxsplit=1)[0].strip(); return value or (urlparse(url).hostname or "Unknown business").removeprefix("www.")
 def _audit_website(url,phone,town):
