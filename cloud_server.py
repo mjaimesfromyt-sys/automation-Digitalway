@@ -80,6 +80,15 @@ def dashboard_js() -> Any:
     return Response((ROOT / "dashboard.js").read_bytes(), media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
+ASSETS = {"digitalway-logo.png", "digitalway-icon.png"}
+
+
+@app.get("/assets/{name}", include_in_schema=False)
+def asset(name: str) -> Any:
+    if name not in ASSETS: raise HTTPException(404, "Not found")
+    return Response((ROOT / "assets" / name).read_bytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "cloud-api"}
