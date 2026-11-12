@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import logging
+import csv
+import io
 import os
 import secrets
 import threading
+from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from openpyxl import Workbook
+from openpyxl.styles import Font
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent
@@ -71,8 +77,12 @@ def dashboard() -> Any:
 
 @app.get("/dashboard.js", include_in_schema=False)
 def dashboard_js() -> Any:
-    from fastapi.responses import Response
     return Response((ROOT / "dashboard.js").read_bytes(), media_type="application/javascript")
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "service": "cloud-api"}
 
 
 def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
@@ -84,12 +94,12 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
         def progress(message: str, count: int, metrics: dict[str, Any] | None = None) -> None:
             job.update(message=message, current=count)
             if metrics:
-                job["metrics"] = metrics
-                job["diagnostics"].update(metrics)
+                job["metrics"] = metrics; job["diagnostics"].update(metrics)
         suburbs = [f"{item.town} nearby", f"{item.town} surrounding suburbs"] if item.expand_suburbs else []
         leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs)
         job["diagnostics"]["qualified"] = len(leads)
         job.update(status="completed", message=f"Found {len(leads)} local business lead(s)", current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
+        job["export_rows"] = job["results"]
     except Exception as exc:
         job.update(status="failed", message=f"Online business discovery failed: {type(exc).__name__}: {exc}", error=f"{type(exc).__name__}: {exc}")
 
@@ -104,9 +114,25 @@ def online_businesses(item: OnlineBusinessSearch) -> dict[str, Any]:
     return JOBS[job_id]
 
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "cloud-api"}
+@app.get("/api/jobs/{job_id}/export.csv", dependencies=[Depends(require_token)], include_in_schema=False)
+def export_csv(job_id: str) -> Any:
+    from local_business_discovery import LEAD_COLUMNS
+    job = JOBS.get(job_id)
+    if not job or job.get("status") != "completed": raise HTTPException(409, "Job is not completed")
+    output=io.StringIO(); writer=csv.DictWriter(output, fieldnames=LEAD_COLUMNS); writer.writeheader(); writer.writerows(job.get("export_rows", job.get("results", [])))
+    return Response(output.getvalue(), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=local-business-leads-{job_id}.csv"})
+
+
+@app.get("/api/jobs/{job_id}/export.xlsx", dependencies=[Depends(require_token)], include_in_schema=False)
+def export_xlsx(job_id: str) -> Any:
+    from local_business_discovery import LEAD_COLUMNS
+    job = JOBS.get(job_id)
+    if not job or job.get("status") != "completed": raise HTTPException(409, "Job is not completed")
+    book=Workbook(); sheet=book.active; sheet.title="Leads"; sheet.append(LEAD_COLUMNS)
+    for row in job.get("export_rows", job.get("results", [])): sheet.append([row.get(column, "") for column in LEAD_COLUMNS])
+    for cell in sheet[1]: cell.font=Font(bold=True, color="FFFFFF")
+    sheet.freeze_panes="A2"; sheet.auto_filter.ref=sheet.dimensions; buffer=BytesIO(); book.save(buffer)
+    return Response(buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename=local-business-leads-{job_id}.xlsx"})
 
 
 @app.post("/api/agents/register", dependencies=[Depends(require_token)])
@@ -131,8 +157,7 @@ def agents() -> list[dict[str, Any]]:
 
 @app.post("/api/jobs/create", dependencies=[Depends(require_token)])
 def create_job(item: JobCreate) -> dict[str, Any]:
-    if item.agent_id not in AGENTS:
-        raise HTTPException(404, "Agent is not registered")
+    if item.agent_id not in AGENTS: raise HTTPException(404, "Agent is not registered")
     job_id = f"job-{secrets.token_urlsafe(12)}"
     JOBS[job_id] = {"id": job_id, "agent_id": item.agent_id, "kind": item.kind, "parameters": item.parameters, "status": "queued", "message": "Queued", "current": 0, "total": item.parameters.get("target"), "events": []}
     return JOBS[job_id]
@@ -140,25 +165,20 @@ def create_job(item: JobCreate) -> dict[str, Any]:
 
 @app.get("/api/agents/{agent_id}/commands", dependencies=[Depends(require_token)])
 def agent_commands(agent_id: str) -> list[dict[str, Any]]:
-    if agent_id not in AGENTS:
-        raise HTTPException(404, "Agent is not registered")
+    if agent_id not in AGENTS: raise HTTPException(404, "Agent is not registered")
     return [job for job in JOBS.values() if job.get("agent_id") == agent_id and job.get("status") == "queued"]
 
 
 @app.post("/api/jobs/events", dependencies=[Depends(require_token)])
 def job_event(item: JobEvent) -> dict[str, Any]:
-    job = JOBS.setdefault(item.job_id, {"id": item.job_id, "events": []})
-    event = item.model_dump()
+    job = JOBS.setdefault(item.job_id, {"id": item.job_id, "events": []}); event = item.model_dump()
     job.update(status=item.status, message=item.message, current=item.current, total=item.total, updated_at=datetime.now(timezone.utc).isoformat())
-    if item.payload:
-        job["payload"] = item.payload
-    job["events"].append(event)
-    job["events"] = job["events"][-200:]
+    if item.payload: job["payload"] = item.payload
+    job["events"].append(event); job["events"] = job["events"][-200:]
     return job
 
 
 @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_token)])
 def job(job_id: str) -> dict[str, Any]:
-    if job_id not in JOBS:
-        raise HTTPException(404, "Job not found")
+    if job_id not in JOBS: raise HTTPException(404, "Job not found")
     return JOBS[job_id]
