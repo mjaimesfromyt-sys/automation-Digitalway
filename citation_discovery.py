@@ -141,7 +141,9 @@ def discover_directories(info: dict, category: str, city: str, state: str, count
         for start in range(0, len(queries), 4):
             if cancelled and cancelled(): break
             batch = queries[start:start + 4]
-            if progress: progress(f"Searching for directories ({start + len(batch)}/{len(queries)} searches)", len(results))
+            stats = lambda done: {"searches_done": done, "searches_total": len(queries), "checked": len(checked), "found": len(results),
+                                  "free": sum(r["free"] == "Yes" for r in results), "target": target}
+            if progress: progress(f"Searching for directories ({start + len(batch)}/{len(queries)} searches)", len(results), stats(start))
             for (query, source), found in zip(batch, search_pool.map(lambda q: run(q[0]), batch)):
                 for item in found:
                     key = _site_key(item.get("url", ""))
@@ -149,17 +151,20 @@ def discover_directories(info: dict, category: str, city: str, state: str, count
                     entry = candidates.setdefault(key, {"url": item.get("url", ""), "sources": set()})
                     entry["sources"].add(source)
             todo = [k for k in candidates if k not in checked]; checked.update(todo)
-            if progress: progress(f"Checking {len(todo)} possible director{'y' if len(todo) == 1 else 'ies'}", len(results))
+            if progress: progress(f"Checking {len(todo)} possible director{'y' if len(todo) == 1 else 'ies'}", len(results), stats(start + len(batch)))
             for key, verdict in zip(todo, check_pool.map(lambda k: _check_directory(candidates[k]["url"], country, cc), todo)):
                 if not verdict: continue
                 sources = candidates[key]["sources"]
                 verdict["found_via"] = ", ".join(sorted(sources))
                 verdict["competitors"] = sum(1 for s in sources if s.startswith("competitor"))
                 results.append(verdict)
+                if progress: progress(f"Found {verdict['domain']}", len(results), stats(start + len(batch)))
             if len([r for r in results if r["free"] != "No"]) >= target: break
     rank = lambda r: (r["free"] == "No", -r["competitors"], not r["has_submit"], r["free"] != "Yes", r["country_fit"] not in (country, f"Lists {country} businesses"))
     results.sort(key=rank)
-    if progress: progress(f"Found {len(results)} new director{'y' if len(results) == 1 else 'ies'}", len(results))
+    if progress: progress(f"Found {len(results)} new director{'y' if len(results) == 1 else 'ies'}", len(results),
+                          {"searches_done": len(queries), "searches_total": len(queries), "checked": len(checked), "found": len(results),
+                           "free": sum(r["free"] == "Yes" for r in results), "target": target})
     return results[: max(target, 1) * 2], errors
 
 

@@ -210,7 +210,7 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 }
 @media (max-width:600px){.progress-steps li{font-size:0}.progress-meta{flex-wrap:wrap}#workbookLabel b{max-width:200px}}
 @media (prefers-reduced-motion:reduce){.spinner,.btn-spin,.progress-bar.indeterminate,.progress-steps li.active:before{animation:none}}
-.content{position:relative}.panel-head h2:before{content:"";display:inline-block;width:6px;height:18px;margin-right:10px;border-radius:3px;background:linear-gradient(180deg,#c42a68,#7b0b3a);vertical-align:-3px}/* slim page scrollbar in the brand tint */.main{scrollbar-width:thin;scrollbar-color:#d9b3c5 transparent}.main::-webkit-scrollbar{width:6px}.main::-webkit-scrollbar-track{background:transparent}.main::-webkit-scrollbar-thumb{background:#d9b3c5;border-radius:6px}.main::-webkit-scrollbar-thumb:hover{background:#9b1450}/* wide tables keep a thin, subtle horizontal scrollbar so hidden columns stay reachable */.lead-table-wrap{scrollbar-width:thin;scrollbar-color:#e3cbd7 transparent}.lead-table-wrap::-webkit-scrollbar{height:6px}.lead-table-wrap::-webkit-scrollbar-thumb{background:#e3cbd7;border-radius:6px}.lead-table-wrap::-webkit-scrollbar-track{background:transparent}.field textarea{scrollbar-width:thin}</style>
+.content{position:relative}.panel-head h2:before{content:"";display:inline-block;width:6px;height:18px;margin-right:10px;border-radius:3px;background:linear-gradient(180deg,#c42a68,#7b0b3a);vertical-align:-3px}/* slim page scrollbar in the brand tint */.main{scrollbar-width:thin;scrollbar-color:#d9b3c5 transparent}.main::-webkit-scrollbar{width:6px}.main::-webkit-scrollbar-track{background:transparent}.main::-webkit-scrollbar-thumb{background:#d9b3c5;border-radius:6px}.main::-webkit-scrollbar-thumb:hover{background:#9b1450}/* wide tables keep a thin, subtle horizontal scrollbar so hidden columns stay reachable */.lead-table-wrap{scrollbar-width:thin;scrollbar-color:#e3cbd7 transparent}.lead-table-wrap::-webkit-scrollbar{height:6px}.lead-table-wrap::-webkit-scrollbar-thumb{background:#e3cbd7;border-radius:6px}.lead-table-wrap::-webkit-scrollbar-track{background:transparent}.field textarea{scrollbar-width:thin}.progress-meta .pm-stats{flex:1;min-width:0}.progress-meta .pm-time{margin-left:auto;font-variant-numeric:tabular-nums}</style>
 </head>
 <body>
 <div class="shell">
@@ -293,6 +293,16 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
           <button class="danger" onclick="stopDiscovery()">Stop</button>
           <span id="discoverstatus" class="status">Upload a workbook to begin.</span>
         </div>
+        <div id="dirProgress" class="progress-wrap" role="status" aria-live="polite">
+          <div class="progress-top">
+            <span class="spinner" aria-hidden="true"></span><span class="state-icon" aria-hidden="true"></span>
+            <div class="progress-title"><strong id="dirProgressText">Preparing…</strong><small id="dirProgressDetail"></small></div>
+            <div class="progress-count"><b id="dirProgressCount">0</b><span id="dirProgressTarget">/ 0 directories</span></div>
+          </div>
+          <div class="progress-track"><div id="dirProgressBar" class="progress-bar"></div></div>
+          <ol class="progress-steps"><li data-step="upload">Workbook</li><li data-step="search">Searching</li><li data-step="verify">Checking sites</li><li data-step="done">Done</li></ol>
+          <div class="progress-meta"><span id="dirProgressPercent">0%</span><span id="dirProgressStats" class="pm-stats"></span><span id="dirProgressTime" class="pm-time">0:00</span></div>
+        </div>
         <div id="results" class="results hidden"></div>
         <div id="discoverEmpty" class="empty">
           <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
@@ -349,6 +359,6 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
   </main>
 </div>
 <footer class="bottom"><i class="dot"></i><span id="bottomStatus">Ready</span><span class="status">Online automation</span></footer>
-<script src="/dashboard.js?v=18" defer></script>
+<script src="/dashboard.js?v=19" defer></script>
 </body>
 </html>

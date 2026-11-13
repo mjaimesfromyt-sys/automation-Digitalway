@@ -187,7 +187,9 @@ def run_directory_discovery(job_id: str, item: DirectoryDiscovery) -> None:
     try:
         from citation_discovery import discover_directories
         competitors = [line.strip() for line in item.competitors.splitlines() if line.strip()]
-        def progress(message: str, count: int) -> None: job.update(message=message, current=count)
+        def progress(message: str, count: int, metrics: dict[str, Any] | None = None) -> None:
+            job.update(message=message, current=count)
+            if metrics: job["metrics"] = metrics
         results, errors = discover_directories(upload["info"], item.category, item.city, item.state, item.country, competitors,
                                                os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, lambda: job_id in CANCELLED_JOBS)
         stopped = job_id in CANCELLED_JOBS
