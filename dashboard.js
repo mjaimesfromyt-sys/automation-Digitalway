@@ -80,7 +80,7 @@ function tokenValue(){return value('cloudToken')||value('cloudToken2')}
 function dirHeaders(extra){return Object.assign({'Authorization':'Bearer '+tokenValue()},extra||{})}
 function setDirStatus(t){setText('discoverstatus',t);setText('bottomStatus',t)}
 async function uploadWorkbook(file){if(!file)return;if(!tokenValue()){setText('validation','Enter the API token at the top right first, then choose the file again.');$('cloudToken').focus();return}
- const drop=$('workbookDrop');drop.classList.remove('loaded');drop.querySelector('.upload-icon').textContent='⬆';setText('validation','Reading '+file.name+'…');
+ const drop=$('workbookDrop');drop.classList.remove('loaded');drop.querySelector('.upload-icon').textContent='⬆';setText('validation','Uploading '+file.name+' ('+(file.size/1048576).toFixed(1)+' MB)… large workbooks can take a minute.');
  try{const r=await fetch(cloudUrl()+'/api/citations/upload',{method:'POST',headers:dirHeaders({'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(file.name).slice(0,200)}),body:file});const d=await r.json();if(!r.ok)throw Error(d.detail||r.statusText);
   workbookUpload=d;drop.classList.add('loaded');drop.querySelector('.upload-icon').textContent='✓';
   $('workbookLabel').innerHTML='<b>'+esc(file.name)+'</b><small>'+esc(d.sheet)+': '+d.existing_count+' directories already used'+(d.client.name?' · '+esc(d.client.name):'')+(d.client.category?' ('+esc(d.client.category)+')':'')+'</small>';
@@ -107,6 +107,6 @@ async function applyDirectories(){const indexes=[...document.querySelectorAll('#
  setDirStatus('Adding '+indexes.length+' director'+(indexes.length===1?'y':'ies')+' to the workbook…');
  try{const r=await fetch(cloudUrl()+'/api/citations/'+workbookUpload.upload_id+'/apply',{method:'POST',headers:dirHeaders({'Content-Type':'application/json'}),body:JSON.stringify({job_id:dirJob,indexes})});
   if(!r.ok){let m=r.statusText;try{m=(await r.json()).detail||m}catch(_){}throw Error(m)}
-  const cd=r.headers.get('Content-Disposition')||'';const name=(cd.match(/filename="([^"]+)"/)||[])[1]||'workbook - updated.xlsx';saveBlob(await r.blob(),name);
+  const cd=r.headers.get('Content-Disposition')||'';const enc=cd.match(/filename\*=utf-8''([^;]+)/i),plain=cd.match(/filename="([^"]+)"/i);const name=enc?decodeURIComponent(enc[1]):(plain?plain[1]:'workbook - updated.xlsx');saveBlob(await r.blob(),name);
   setDirStatus('Downloaded '+name+' with '+indexes.length+' new director'+(indexes.length===1?'y':'ies')+' in the Local Citations tab.')}
  catch(e){setDirStatus('Could not update the workbook: '+(e.message||e))}}
