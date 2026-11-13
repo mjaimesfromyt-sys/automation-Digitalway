@@ -478,7 +478,7 @@ def places_search(api_key: str, query: str, center: tuple[float, float] | None =
     return results, data.get("nextPageToken")
 
 
-OVERPASS_SERVERS = ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter")
+OVERPASS_SERVERS = ("https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter")
 # Official OpenStreetMap tags for common categories (https://wiki.openstreetmap.org/wiki/Map_features)
 OSM_CATEGORY_TAGS = {
     "digital marketing": ['office="advertising_agency"', 'office="marketing"'],
@@ -536,11 +536,22 @@ def osm_search(category: str, center: tuple[float, float], radius_km: float) -> 
     return results
 
 
+def osm_status() -> dict[str, str]:
+    """Run a tiny real query against each Overpass server: {server_host: 'ok' | error}."""
+    status = {}
+    for server in OVERPASS_SERVERS:
+        host = urlparse(server).netloc
+        try:
+            request = Request(server, data=urlencode({"data": "[out:json][timeout:5];node(1);out ids;"}).encode(), headers={"User-Agent": "LocalCitationAutomation/1.0"})
+            with urlopen(request, timeout=12) as response:
+                json.loads(response.read().decode("utf-8")); status[host] = "ok"
+        except Exception as exc:
+            status[host] = f"{type(exc).__name__}: {getattr(exc, 'code', '') or exc}"[:120]
+    return status
+
+
 def osm_available() -> bool:
-    try:
-        with urlopen(Request(OVERPASS_SERVERS[0].replace("interpreter", "status"), headers={"User-Agent": "LocalCitationAutomation/1.0"}), timeout=8) as response: return response.status == 200
-    except Exception:
-        return False
+    return "ok" in osm_status().values()
 
 
 def _category_words(category: str) -> set[str]:
