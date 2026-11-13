@@ -52,7 +52,22 @@ AGGREGATOR_DOMAINS = {
     "oneflare.com.au", "airtasker.com", "productreview.com.au", "localsearch.com.au", "startlocal.com.au", "word-of-mouth.com.au",
     "tripadvisor.com", "tripadvisor.com.au", "bbb.org", "angi.com", "thumbtack.com", "houzz.com", "houzz.com.au", "expertise.com",
     "threebestrated.com.au", "threebestrated.com", "google.com", "maps.google.com", "bing.com", "medium.com", "nextdoor.com",
+    # business directories / company databases / listing platforms
+    "mapquest.com", "dnb.com", "wheree.com", "cylex.com.au", "cylex-australia.com", "yellow.place", "kompass.com", "aussieweb.com.au",
+    "brownbook.net", "find-us-here.com", "n49.com", "manta.com", "chamberofcommerce.com", "opencorporates.com", "abr.business.gov.au",
+    "crunchbase.com", "zoominfo.com", "bizapedia.com", "rocketreach.co", "apollo.io", "signalhire.com", "cbinsights.com", "owler.com",
+    "jora.com", "gumtree.com.au", "serviceseeking.com.au", "bark.com", "agencyvista.com", "digitalagencynetwork.com", "topseos.com",
+    "semrush.com", "whitepages.com.au", "superpages.com", "nicelocal.com", "nicelocal.com.au", "infobel.com", "tuugo.com.au", "tuugo.us",
+    "cybo.com", "showmelocal.com", "ourbis.com", "ourbis.com.au", "localbusinessguide.com.au", "australia247.info", "hotfrog.co.uk",
+    "businesslist.com.au", "auspages.com.au", "pureprofile.com", "yably.com.au", "fyple.com.au", "brownbook.com", "freeindex.co.uk",
+    "bni.com.au", "bnims.com.au", "bni.com", "eventbrite.com", "eventbrite.com.au", "meetup.com", "trustpilot.com", "au.trustpilot.com",
+    "f6s.com", "sitejabber.com", "glassdoor.com.au", "ziprecruiter.com", "craft.co", "pitchbook.com", "dataforseo.com", "similarweb.com",
 }
+NON_BUSINESS_TLDS = (".org", ".org.au", ".gov", ".gov.au", ".edu", ".edu.au", ".asn.au", ".id.au", ".org.nz", ".govt.nz", ".org.uk", ".gov.uk")
+LISTING_PATH = re.compile(r"/(?:biz|listing|listings|company-profile|companies|profile|profiles|directory|place|places|members?|business-directory|local|find|search|categories|category|tag|tags|location|locations)/[^/]+", re.I)
+LISTING_HOST = re.compile(r"^(?:members|directory|listings?|find|search|local|business|companies)\.", re.I)
+NON_BUSINESS_TITLE = re.compile(r"\b(?:chapter|networking|chamber of commerce|association|council|tourism|visit\s+[A-Z]\w+|business directory|jobs? in|careers? at|vacanc(?:y|ies)|wikipedia|government|university|tafe|school of|course|courses|training program)\b")
+LISTING_PAGE_PHRASES = ("claim this business", "claim this listing", "claim your listing", "is this your business", "own this business", "add your business", "list your business", "add a business", "write a review", "businesses near", "similar businesses", "nearby businesses", "people also viewed", "report incorrect", "suggest an edit", "improve this listing", "company profile", "business profile")
 LISTICLE_PATTERN = re.compile(
     r"\btop\s+\d+\b|\b\d+\s+(?:best|top)\b"
     r"|^\s*(?:the\s+)?(?:best|top)\b[^|\-–—]*\b(?:agencies|companies|contractors|services|businesses|providers|firms|experts)\b[^|\-–—]*\b(?:in|for|near|of)\b"
@@ -62,10 +77,27 @@ LISTICLE_PATTERN = re.compile(
 
 
 def _is_aggregator(url: str, title: str) -> bool:
+    """True for anything that is not a business's own website: directories, listing pages, associations, lists."""
     domain = normalize_domain(url)
-    if any(domain == item or domain.endswith("." + item) for item in AGGREGATOR_DOMAINS):
-        return True
-    return bool(LISTICLE_PATTERN.search(title or ""))
+    if any(domain == item or domain.endswith("." + item) for item in AGGREGATOR_DOMAINS): return True
+    if domain.endswith(NON_BUSINESS_TLDS) or LISTING_HOST.match(domain): return True
+    if LISTING_PATH.search(urlparse(url if "://" in url else "https://" + url).path or ""): return True
+    return bool(LISTICLE_PATTERN.search(title or "") or NON_BUSINESS_TITLE.search(title or ""))
+
+
+def _looks_like_listing_page(html: str) -> bool:
+    """A directory/listing page about a business, rather than the business's own website."""
+    text = _visible_text(html).lower() if html else ""
+    return sum(phrase in text for phrase in LISTING_PAGE_PHRASES) >= 2
+
+
+def _name_key(name: str) -> str:
+    return re.sub(r"(?:pty|ltd|limited|inc|llc|co|the|au|australia)", "", re.sub(r"[^a-z0-9]", "", (name or "").lower()))[:40]
+
+
+def _domain_matches_name(name: str, url: str) -> bool:
+    key = _name_key(name); stem = re.sub(r"[^a-z0-9]", "", _domain_name(url).lower())
+    return bool(key) and (key[:8] in stem or stem[:8] in key)
 
 
 def _query_variations(category: str, town: str, state: str, country: str, mode: str, radius_km: int, suburbs: list[str]) -> list[str]:
@@ -128,7 +160,7 @@ def _reviews(text: str) -> int:
     matches=re.findall(r"(?:([\d,]+)\s*(?:Google\s+)?reviews?|reviews?\s*[:\-]?\s*([\d,]+))",text,re.I); return max((_safe_int(a or b) for a,b in matches),default=0)
 def _business_name(title,url):
     value=re.split(r"\s*[|–—-]\s*",title,maxsplit=1)[0].strip(); return value or (urlparse(url).hostname or "Unknown business").removeprefix("www.")
-GENERIC_NAME_WORDS = {"best","top","leading","local","professional","affordable","expert","experts","agency","agencies","company","companies","services","service","solutions","business","businesses","small","near","me","and","the","for","in","of","a","your","our","home","welcome","to","australia","australian","official","site","website","contact","us","about","page","group","team","specialists","specialist","provider","providers","it","builder","builders","installer","installers","installation","contractor","contractors","construction","repair","repairs","maintenance","design","designers","cheap","quality","trusted","certified","licensed","pros","online"}
+GENERIC_NAME_WORDS = {"best","top","leading","local","professional","affordable","expert","experts","agency","agencies","company","companies","services","service","solutions","business","businesses","small","near","me","and","the","for","in","of","a","your","our","home","welcome","to","australia","australian","official","site","website","contact","us","about","page","group","team","specialists","specialist","provider","providers","it","builder","builders","installer","installers","installation","contractor","contractors","construction","repair","repairs","maintenance","design","designers","cheap","quality","trusted","certified","licensed","pros","online","web","website","websites","development","developer","developers","seo","creative","branding","media","advertising","social","marketing","digital","consultant","consultants","consulting","studio","firm","specialists","near","melbourne","sydney","brisbane","perth","adelaide"}
 
 
 def _clean_name(value: str) -> str:
@@ -140,7 +172,8 @@ def _clean_name(value: str) -> str:
 def _is_generic_name(name: str, category: str = "", town: str = "", state: str = "", country: str = "") -> bool:
     """True when a 'name' is really a description, e.g. 'Digital Marketing Agency in Australia'."""
     words = re.findall(r"[a-z0-9]+", (name or "").lower())
-    if not words or len(name) > 70: return True
+    if not words or len(name) > 70 or len(words) > 6: return True
+    if words[0] in {"how", "what", "why", "when", "where", "privacy", "terms", "contact", "about", "meet", "blog", "our", "your", "page", "services", "service", "home", "welcome"}: return True
     filler = set(GENERIC_NAME_WORDS) | set(re.findall(r"[a-z0-9]+", f"{category} {town} {state} {country}".lower())) | CATEGORY_SYNONYMS.get(category.strip().lower(), set())
     if all(word in filler or word.isdigit() for word in words): return True
     place = re.search(r"\s(?:in|near|across|throughout)\s+[A-Z]", name or "")
@@ -181,13 +214,45 @@ def _domain_name(url: str) -> str:
     return " ".join(part.capitalize() for part in re.split(r"[-_]+", stem) if part) or host
 
 
+def _copyright_holder(html: str) -> str:
+    text = _visible_text(html)
+    match = re.search(r"(?:©|&copy;|\(c\)|copyright)\s*(?:\d{4}(?:\s*[-–]\s*\d{4})?\s*)?(?:by\s+)?([A-Z0-9][\w&.'’ -]{1,48}?)(?=\s*(?:pty\.?|ltd\.?|limited|inc\.?|llc|\.|,|\||-|–|all rights|$|\n))", text, re.I)
+    name = _clean_name(match.group(1)) if match else ""
+    return "" if re.search(r"\b(?:all rights|rights reserved|reserved|copyright|privacy|terms|website by|designed by|powered by|site by)\b", name, re.I) else name
+
+
+def _brand_from_text(html: str, url: str) -> str:
+    """The brand as written on the page, matched to the domain: oacdigital.com.au -> 'OAC Digital'."""
+    stem = re.sub(r"[^a-z0-9]", "", _domain_name(url).lower())
+    if len(stem) < 4 or not html: return ""
+    pattern = r"\b" + r"[\s.\-]?".join(re.escape(ch) for ch in stem) + r"\b"
+    counts: dict[str, int] = {}
+    for match in re.finditer(pattern, _visible_text(html), re.I):
+        value = re.sub(r"\s+", " ", match.group(0)).strip()
+        if value.lower() == value or value.upper() == value and len(value) > 6: weight = 1   # all-lower (urls/emails) or shouting
+        else: weight = 3
+        counts[value] = counts.get(value, 0) + weight
+    if not counts: return ""
+    best = max(counts, key=counts.get)
+    return _domain_name(url) if best.lower() == best else best
+
+
 def choose_business_name(title: str, url: str, html: str = "", category: str = "", town: str = "", state: str = "", country: str = "") -> str:
     generic = lambda n: _is_generic_name(n, category, town, state, country)
-    for name in _site_name(html):
+    split = lambda value: [_clean_name(part) for part in re.split(r"\s+[|–—-]\s+|\s*[|–—]\s*", value or "")]
+    page_title = re.search(r"<title[^>]*>(.*?)</title>", html or "", re.I | re.S)
+    title_parts = [part for part in split(page_title.group(1) if page_title else "") + split(title) if part and not generic(part) and "," not in part]
+    # 1) the name the site declares (schema.org, og:site_name, application-name, logo alt)
+    for name in _site_name(html, declared_only=True):
         if not generic(name): return name
-    for part in re.split(r"\s+[|–—-]\s+|\s*[|–—]\s*", title or ""):
-        part = _clean_name(part)
-        if part and not generic(part): return part
+    # 2) a title part that matches the domain
+    for part in title_parts:
+        if url and _domain_matches_name(part, url): return part
+    # 3) the copyright holder, 4) the brand written on the page
+    for name in (_copyright_holder(html), _brand_from_text(html, url)):
+        if name and not generic(name) and len(name.split()) <= 6: return name
+    # 5) any other non-generic title part
+    if title_parts: return title_parts[0]
     declared = [name for name in _site_name(html, declared_only=True) if len(name.split()) <= 6 and name.lower() not in {"home", "welcome"}]
     if declared: return declared[0]
     return _domain_name(url) if url else (_clean_name(title) or "Unknown business")
@@ -198,6 +263,7 @@ def _audit_website(url,phone,town):
     target=url if "://" in url else "https://"+url; start=time.time()
     try:
         with urlopen(Request(target,headers={"User-Agent":"Mozilla/5.0 CitationLeadAuditor/1.0"}),timeout=6) as response: final_url=response.geturl(); html=response.read(250000).decode('utf-8','ignore')
+        if _is_challenge_page(html): return {key:"Could not verify (site blocks automated checks)" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":"Could not verify (bot protection)"}
         title=re.search(r"<title[^>]*>(.*?)</title>",html,re.I|re.S); description=re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',html,re.I|re.S); digits=re.sub(r"\D",'',phone)
         return {"_html":html,"https":"Secure (HTTPS)" if final_url.startswith('https://') else "Insecure (HTTP only)","mobile":"Mobile viewport configured" if re.search(r'<meta[^>]+name=["\']viewport["\']',html,re.I) else "Missing mobile viewport tag","title":"Present" if title and len(title.group(1).strip())>=15 else "Missing / weak title","meta_desc":"Present" if description and len(description.group(1).strip())>=30 else "Missing / too short","schema":"LocalBusiness detected" if re.search(r'["\']@type["\']\s*:\s*["\'](?:LocalBusiness|Plumber|HVACBusiness)',html,re.I) else "Missing LocalBusiness schema","speed":f"{round(time.time()-start,2)}s","nap":"Phone verified on site" if digits and digits in re.sub(r"\D",'',html) else "Phone mismatch / missing on site","landing":"Local landing signals detected" if re.search(r'(?:areas?|service-area|locations?)',html,re.I) else "No visible local area pages"}
     except Exception as exc: return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":f"Failed: {type(exc).__name__}"}
@@ -274,7 +340,8 @@ def extract_contacts(html: str, country: str = "", website: str = "") -> dict[st
         address = item.get("address")
         if isinstance(address, dict):
             parts = [address.get(k) for k in ("streetAddress", "addressLocality", "addressRegion", "postalCode")]
-            if address.get("streetAddress"): addresses.append(", ".join(str(p).strip() for p in parts if p))
+            street = str(address.get("streetAddress") or "")
+            if re.search(r"\d", street) and re.search(r"[A-Za-z]{3}", street): addresses.append(", ".join(str(p).strip() for p in parts if p))
         elif isinstance(address, str) and re.search(r"\d", address): addresses.append(address)
     # 2) visible page text
     text = _visible_text(html)
@@ -296,10 +363,19 @@ def extract_contacts(html: str, country: str = "", website: str = "") -> dict[st
     return {"phone": phone, "email": clean[0] if clean else "", "address": addresses[0].strip(" ,") if addresses else ""}
 
 
+CHALLENGE_PAGE = re.compile(r"<title[^>]*>\s*(?:one moment,? please|just a moment|attention required|access denied|checking your browser|please wait|ddos protection|security check|are you a robot|robot or human)|cf-browser-verification|challenge-platform|sgcaptcha|_incapsula_resource|/cdn-cgi/challenge", re.I)
+
+
+def _is_challenge_page(html: str) -> bool:
+    """Bot-protection screens (Cloudflare, SiteGround, Incapsula...) that hide the real site."""
+    return bool(html) and len(html) < 60000 and bool(CHALLENGE_PAGE.search(html))
+
+
 def _fetch_html(url: str, timeout: int = 6) -> str:
     try:
         with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0 CitationLeadAuditor/1.0"}), timeout=timeout) as response:
-            return response.read(400000).decode("utf-8", "ignore")
+            html = response.read(400000).decode("utf-8", "ignore")
+            return "" if _is_challenge_page(html) else html
     except Exception:
         return ""
 
@@ -351,7 +427,12 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
     if reviews==0: issues.append('zero visible reviews')
     elif reviews<10: issues.append('low review count')
     if website=='None found': issues.append('no website found')
+    if website!='None found':
+        parsed=urlparse(website if '://' in website else 'https://'+website); website=f"{parsed.scheme}://{parsed.netloc}/"
     audit=dict(_audit_website(website,phone,town)); page_html=audit.pop('_html','')
+    found_url=result.get('url','')
+    found_html=page_html if not found_url or found_url.rstrip('/')==website.rstrip('/') else _fetch_html(found_url)
+    if _looks_like_listing_page(found_html) or _looks_like_listing_page(page_html): return None
     contacts=find_contacts(website,page_html,country) if website!='None found' else {}
     region=_region(country)
     if contacts.get('phone'): phone=contacts['phone']
@@ -424,7 +505,13 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
                     batch=candidates[:max(1,min(6,target-len(leads)))]; candidates=candidates[len(batch):]
                     report(f'Found {len(leads)}/{target} - checking {len(batch)} website(s) for contact details')
                     for lead in pool.map(build,batch):
-                        if lead and len(leads)<target:
+                        if lead is None: rejected+=1; continue
+                        key=_name_key(lead.business_name)
+                        twin=next((i for i,other in enumerate(leads) if key and _name_key(other.business_name)==key),None)
+                        if twin is not None:
+                            if _domain_matches_name(lead.business_name,lead.website) and not _domain_matches_name(leads[twin].business_name,leads[twin].website): leads[twin]=lead
+                            continue
+                        if len(leads)<target:
                             leads.append(lead); report(f'Qualified {len(leads)}/{target}: {lead.business_name}')
     if len(leads)<target:
         why=stop_reason or 'No more matching businesses were found'
