@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -291,12 +292,16 @@ def choose_business_name(title: str, url: str, html: str = "", category: str = "
 def _audit_website(url,phone,town):
     if not url or url=="None found": return {key:"No website" for key in ("https","mobile","title","meta_desc","schema","speed","nap","landing")}
     target=url if "://" in url else "https://"+url; start=time.time()
+    if _host_dead(target): return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":"Failed: site unreachable"}
     try:
-        with urlopen(Request(target,headers={"User-Agent":"Mozilla/5.0 CitationLeadAuditor/1.0"}),timeout=6) as response: final_url=response.geturl(); html=response.read(250000).decode('utf-8','ignore')
+        with urlopen(Request(target,headers={"User-Agent":"Mozilla/5.0 CitationLeadAuditor/1.0"}),timeout=PAGE_TIMEOUT+1) as response: final_url=response.geturl(); html=response.read(250000).decode('utf-8','ignore')
+        clean = '' if _is_challenge_page(html) else html; _remember(final_url, clean); _remember(target, clean)
         if _is_challenge_page(html): return {key:"Could not verify (site blocks automated checks)" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":"Could not verify (bot protection)"}
         title=re.search(r"<title[^>]*>(.*?)</title>",html,re.I|re.S); description=re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',html,re.I|re.S); digits=re.sub(r"\D",'',phone)
         return {"_html":html,"https":"Secure (HTTPS)" if final_url.startswith('https://') else "Insecure (HTTP only)","mobile":"Mobile viewport configured" if re.search(r'<meta[^>]+name=["\']viewport["\']',html,re.I) else "Missing mobile viewport tag","title":"Present" if title and len(title.group(1).strip())>=15 else "Missing / weak title","meta_desc":"Present" if description and len(description.group(1).strip())>=30 else "Missing / too short","schema":"LocalBusiness detected" if re.search(r'["\']@type["\']\s*:\s*["\'](?:LocalBusiness|Plumber|HVACBusiness)',html,re.I) else "Missing LocalBusiness schema","speed":f"{round(time.time()-start,2)}s","nap":"Phone verified on site" if digits and digits in re.sub(r"\D",'',html) else "Phone mismatch / missing on site","landing":"Local landing signals detected" if re.search(r'(?:areas?|service-area|locations?)',html,re.I) else "No visible local area pages"}
-    except Exception as exc: return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":f"Failed: {type(exc).__name__}"}
+    except Exception as exc:
+        if getattr(exc,'code',None) is None: _remember(target,None)
+        return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":f"Failed: {type(exc).__name__}"}
 COUNTRY_REGIONS = {"australia": "AU", "new zealand": "NZ", "united states": "US", "usa": "US", "united states of america": "US", "united kingdom": "GB", "uk": "GB", "england": "GB", "canada": "CA", "philippines": "PH", "ireland": "IE", "singapore": "SG", "india": "IN", "south africa": "ZA"}
 JUNK_EMAIL = re.compile(r"\.(?:png|jpe?g|gif|svg|webp|css|js)$|@(?:\d+x|example\.|domain\.|email\.|yourdomain|sentry|wixpress|.*\.wix\.com)|^(?:name|your|user|username|email|john|jane)@", re.I)
 AU_ADDRESS = re.compile(r"((?:(?:Level|Suite|Unit|Shop)\s+\d+[A-Za-z]?(?:,\s*|/|\s+))?\d+[A-Za-z]?(?:[-/]\d+[A-Za-z]?)?\s+[A-Z][A-Za-z' ]{1,40}?\s(?:Street|St|Road|Rd|Avenue|Ave|Drive|Dr|Highway|Hwy|Parade|Pde|Court|Ct|Place|Pl|Lane|Ln|Boulevard|Blvd|Way|Crescent|Cres|Terrace|Tce|Close|Esplanade|Grove|Circuit|Cct)\.?,?\s+[A-Z][A-Za-z ]{1,30}?,?\s+(?:VIC|NSW|QLD|WA|SA|TAS|ACT|NT)\s+\d{4})")
@@ -408,12 +413,43 @@ def _is_challenge_page(html: str) -> bool:
     return bool(html) and len(html) < 60000 and bool(CHALLENGE_PAGE.search(html))
 
 
-def _fetch_html(url: str, timeout: int = 6) -> str:
+_PAGE_CACHE: dict[str, tuple[float, str]] = {}   # url -> (fetched at, html); avoids loading a page twice
+_DEAD_HOSTS: dict[str, float] = {}                # host -> when it failed; skip its other pages for a while
+_CACHE_LOCK = threading.Lock()
+PAGE_TIMEOUT = 4
+
+
+def _page_key(url: str) -> str:
+    return url.split("#")[0].rstrip("/").lower()
+
+
+def _host_dead(url: str) -> bool:
+    host = urlparse(url if "://" in url else "https://" + url).netloc.lower()
+    with _CACHE_LOCK: failed = _DEAD_HOSTS.get(host)
+    return bool(failed and time.time() - failed < 900)
+
+
+def _remember(url: str, html: str | None) -> None:
+    """Cache a fetched page, or mark its host as unreachable when html is None."""
+    with _CACHE_LOCK:
+        if html is None: _DEAD_HOSTS[urlparse(url).netloc.lower()] = time.time()
+        else:
+            if len(_PAGE_CACHE) > 3000: _PAGE_CACHE.clear()
+            _PAGE_CACHE[_page_key(url)] = (time.time(), html)
+
+
+def _fetch_html(url: str, timeout: int = PAGE_TIMEOUT) -> str:
+    if not url: return ""
+    with _CACHE_LOCK: cached = _PAGE_CACHE.get(_page_key(url))
+    if cached and time.time() - cached[0] < 1800: return cached[1]
+    if _host_dead(url): return ""
     try:
         with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0 CitationLeadAuditor/1.0"}), timeout=timeout) as response:
             html = response.read(400000).decode("utf-8", "ignore")
-            return "" if _is_challenge_page(html) else html
-    except Exception:
+        html = "" if _is_challenge_page(html) else html
+        _remember(url, html); return html
+    except Exception as exc:
+        if getattr(exc, "code", None) is None: _remember(url, None)   # connection/timeout failure: host is down (HTTP errors like 404 are not)
         return ""
 
 
@@ -785,7 +821,15 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
         if _profile_on_other_site(result.get('title',''),result.get('url',''),found_html,category,town,state,country): return Reject('profile')
         if _many_businesses_on_page(found_html,country): return Reject('directory')
     if place and not _relevant_business(SimpleNamespace(business_name=place['name']),category,result.get('snippet','')) and not _site_matches_category(page_html,category): return Reject('wrong_category')
-    contacts=find_contacts(website,page_html,country) if website!='None found' else {}
+    if not place and website!='None found':
+        # cheap "is it local?" check before loading contact pages: page(s) already loaded, then the contact page only
+        places=[town, search_town or town] + list(nearby or [])
+        seen_text=found_html+page_html
+        if seen_text.strip() and not _mentions_place(seen_text, places):
+            contact_html=_fetch_html(_contact_page_url(page_html or found_html, website) or website.rstrip('/')+'/contact')
+            if not _mentions_place(seen_text+contact_html, places): return Reject('not_local')
+    site_down=website!='None found' and not page_html and _host_dead(website)
+    contacts=find_contacts(website,page_html,country) if website!='None found' and not site_down else {}
     region=_region(country)
     if contacts.get('phone'): phone=contacts['phone']
     elif phone!='Not found': phone=_format_phone(phone,region) or 'Not found'
@@ -842,6 +886,10 @@ def _places_stages(category, town, state, country, radius_km, suburbs, known=Non
         if radius > radius_km: yield f"within {radius} km", town, radius, f"{category} near {town}, {state}, {country}"
 
 
+SEARCHES_AT_ONCE = 4    # web searches run in parallel
+SITES_AT_ONCE = 10      # websites checked in parallel
+
+
 def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None,places_key=None,use_osm=True,osm_data=None,osm_center=None,known_suburbs=None):
     """Keep searching ever-wider areas until `target` leads are found, or a safety limit is hit.
 
@@ -873,7 +921,7 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
     def add(candidates, pool):
         nonlocal rejected
         while candidates and len(leads)<target:
-            batch=candidates[:max(1,min(6,target-len(leads)))]; candidates=candidates[len(batch):]
+            batch=candidates[:max(1,min(SITES_AT_ONCE,target-len(leads)+2))]; candidates=candidates[len(batch):]
             report(f'Found {len(leads)}/{target} - checking {len(batch)} business(es)')
             for lead in pool.map(build,batch):
                 if lead is None or isinstance(lead,Reject): rejected+=1; reasons[lead or 'error']=reasons.get(lead or 'error',0)+1; continue
@@ -885,7 +933,7 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
                     continue
                 if len(leads)<target:
                     leads.append(lead); report(f'Qualified {len(leads)}/{target}: {lead.business_name}')
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=SITES_AT_ONCE) as pool:
         # 0) OpenStreetMap: free, no key, verified map locations.
         #    osm_data is fetched by the user's browser (public Overpass servers throttle shared cloud IPs);
         #    otherwise the server queries Overpass itself when use_osm is True.
@@ -939,30 +987,41 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
         # 2) Web search (main source for Tavily/Brave, fallback for Google Places)
         if (api_key or '').strip() and can_continue():
             if use_places: errors.append(f'Google Maps had {len(leads)} matching businesses; continuing with web search')
-            for label, location, stage_queries in _expansion_stages(category,town,state,country,mode,radius_km,suburbs or [],known_suburbs):
-                if not can_continue(): break
-                areas.append(label)
-                for query in stage_queries:
-                    if not can_continue(): break
-                    if query.lower() in used_queries: continue
-                    used_queries.add(query.lower()); queries_run+=1
-                    report(f'Found {len(leads)}/{target} - searching the web ({label})')
-                    depth='advanced' if label=='town' else 'basic'
-                    try: results=search(api_key,query,state,20,depth)
-                    except TypeError:
-                        try: results=search(api_key,query,state,20)
-                        except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
-                    except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
-                    candidates=[]
-                    for result in results:
-                        preview=SimpleNamespace(business_name=_business_name(result.get('title',''),result.get('url','')))
-                        key=result.get('url','').split('#')[0].rstrip('/').lower() if _is_aggregator(result.get('url',''),result.get('title','')) else (normalize_domain(result.get('url','')) or re.sub(r'[^a-z0-9]','',preview.business_name.lower()))
-                        if key in seen: continue   # each site/page is judged (and counted) once
-                        seen.add(key)
-                        if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; reasons['directory']=reasons.get('directory',0)+1; continue
-                        if not _relevant_business(preview,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; reasons['wrong_category']=reasons.get('wrong_category',0)+1; continue
-                        candidates.append((result,query,location,'Not available from this search provider'))
-                    add(candidates,pool)
+            def web_queries():
+                for label, location, stage_queries in _expansion_stages(category,town,state,country,mode,radius_km,suburbs or [],known_suburbs):
+                    for query in stage_queries: yield label, location, query
+            def run_search(query):
+                try: return search(api_key,query,state,20,'basic'), None
+                except TypeError:
+                    try: return search(api_key,query,state,20), None
+                    except Exception as exc: return [], f"Search failed for '{query}': {type(exc).__name__}: {exc}"
+                except Exception as exc: return [], f"Search failed for '{query}': {type(exc).__name__}: {exc}"
+            pending=web_queries()
+            with ThreadPoolExecutor(max_workers=SEARCHES_AT_ONCE) as search_pool:
+                while can_continue():
+                    batch=[]
+                    for label, location, query in pending:   # next few new queries, in stage order
+                        if query.lower() in used_queries: continue
+                        used_queries.add(query.lower()); batch.append((label,location,query))
+                        if len(batch)>=min(SEARCHES_AT_ONCE, max(1, max_queries-queries_run)): break
+                    if not batch: break
+                    queries_run+=len(batch)
+                    for label,_,_ in batch:
+                        if label not in areas: areas.append(label)
+                    report(f'Found {len(leads)}/{target} - searching the web ({batch[0][0]})')
+                    for (label,location,query),(results,error) in zip(batch,search_pool.map(lambda b:run_search(b[2]),batch)):
+                        if error: errors.append(error); continue
+                        candidates=[]
+                        for result in results:
+                            preview=SimpleNamespace(business_name=_business_name(result.get('title',''),result.get('url','')))
+                            key=result.get('url','').split('#')[0].rstrip('/').lower() if _is_aggregator(result.get('url',''),result.get('title','')) else (normalize_domain(result.get('url','')) or re.sub(r'[^a-z0-9]','',preview.business_name.lower()))
+                            if key in seen: continue   # each site/page is judged (and counted) once
+                            seen.add(key)
+                            if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; reasons['directory']=reasons.get('directory',0)+1; continue
+                            if not _relevant_business(preview,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; reasons['wrong_category']=reasons.get('wrong_category',0)+1; continue
+                            candidates.append((result,query,location,'Not available from this search provider'))
+                        add(candidates,pool)
+                        if len(leads)>=target or stop.reason: break
     report(f'Finished: {len(leads)}/{target}')
     if len(leads)<target:
         why=stop.reason or 'No more matching businesses were found'
