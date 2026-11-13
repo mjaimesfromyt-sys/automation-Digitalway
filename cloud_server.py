@@ -194,7 +194,9 @@ def run_directory_discovery(job_id: str, item: DirectoryDiscovery) -> None:
                                                os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, lambda: job_id in CANCELLED_JOBS)
         stopped = job_id in CANCELLED_JOBS
         job.update(status="stopped" if stopped else "completed", results=results, errors=errors, current=len(results),
-                   message=("Stopped. " if stopped else "") + f"Found {len(results)} new director{'y' if len(results) == 1 else 'ies'} the client is not listed on")
+                   message=("Stopped. " if stopped else "") + f"Found {len(results)} new director{'y' if len(results) == 1 else 'ies'} the client is not listed on"
+                           + (f" · {sum(r['free'] == 'Yes' for r in results)} confirmed free" if results else "")
+                           + (f" · {job.get('metrics', {}).get('paid_skipped', 0)} paid skipped" if job.get('metrics', {}).get('paid_skipped') else ""))
     except Exception as exc:
         job.update(status="failed", message=f"Directory discovery failed: {type(exc).__name__}: {exc}")
 

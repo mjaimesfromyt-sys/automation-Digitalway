@@ -31,8 +31,39 @@ NOT_DIRECTORIES = {"google.com", "google.com.au", "bing.com", "youtube.com", "wi
 SUBMIT_LINK = re.compile(r"add\s+(?:your\s+|a\s+)?(?:business|listing|company)|list\s+your\s+(?:business|company)|submit\s+(?:your\s+|a\s+)?(?:business|listing|site|company)|"
                          r"free\s+listing|get\s+listed|register\s+(?:your\s+)?business|claim\s+(?:your\s+)?(?:business|listing)|create\s+(?:a\s+)?(?:free\s+)?listing|add\s+listing", re.I)
 SUBMIT_PATH = re.compile(r"add[-_]?(?:your[-_]?)?(?:business|listing)|list[-_]?your[-_]?business|submit|free[-_]?listing|get[-_]?listed|register|signup|sign[-_]?up|claim", re.I)
-FREE_SIGNAL = re.compile(r"\bfree\b[^.]{0,60}\b(?:listing|business|directory|profile|sign\s*up|registration|account)|\b(?:listing|business|directory|profile)s?\b[^.]{0,40}\bfor\s+free\b|\bit'?s\s+free\b|\b100%\s+free\b|\bno\s+cost\b", re.I)
-PAID_ONLY = re.compile(r"\bpaid\s+listings?\s+only\b|\bno\s+free\s+listings?\b|\blisting\s+fee\b|\bsubscription\s+required\b", re.I)
+# ---- Is listing actually free? -------------------------------------------------------------------------------------
+# A clear free offer. Mentions such as "free and paid listing", "free trial" or "toll free" do not count.
+FREE_OFFER = re.compile(
+    r"(?:[$£€₱]|\b(?:AUD|NZD|USD|CAD|GBP|EUR|PHP)\s?)0(?:\.00)?\b(?!\s*[\d.,])"            # $0 / AUD 0
+    r"|\bfree\s+(?:basic\s+)?(?:business\s+)?(?:listing|listings|plan|package|profile|account|membership|tier|forever)\b"
+    r"|\b(?:basic|standard|starter)\s+(?:listing|plan|package)\s*[:(\-–]\s*free\b"
+    r"|\b(?:list|add|submit|register)\s+(?:your\s+)?(?:business|company|listing)\s+(?:for\s+)?(?:free|at\s+no\s+cost)\b"
+    r"|\bget\s+listed\s+(?:for\s+)?free\b|\b(?:it'?s|is|always|completely|totally|100%)\s+free\b|\bfree\s+to\s+(?:list|join|register|sign\s*up)\b"
+    r"|\bno\s+(?:cost|charge|fee)s?\b(?:\s+to\s+(?:list|join))?|\bwithout\s+(?:any\s+)?(?:cost|charge|fee)\b", re.I)
+NOT_FREE_CONTEXT = re.compile(r"free\s+(?:trial|quote|quotes|consultation|shipping|delivery|call|phone|estimate)|toll[\s-]?free|free\s+and\s+paid|free\s+or\s+paid|free\s+vs\.?\s+paid", re.I)
+# A real price for listing/advertising: "$99.95 / Year", "$92 per month", "£15/mo", "AUD 199 annually"
+PRICE = re.compile(r"(?:[$£€₱]|\b(?:AUD|NZD|USD|CAD|GBP|EUR|PHP)\s?)\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:\+\s*GST\s*)?(?:/|per|a|an|each)\s*"
+                   r"(year|yr|annum|annually|month|mo|week|wk|listing|quarter)\b|(?:[$£€₱])\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:yearly|monthly|annually|p\.?a\.?|p\.?m\.?)\b", re.I)
+PAID_ONLY = re.compile(r"\bpaid\s+listings?\s+only\b|\bno\s+free\s+listings?\b|\blisting\s+fee\b|\bsubscription\s+required\b|\bonly\s+paid\s+members\b", re.I)
+PRICING_LINK = re.compile(r"pricing|prices|plans|packages|membership|advertis|premium|upgrade|list-?your-?business|get-?listed|join", re.I)
+
+
+def listing_cost(texts: list[str]) -> tuple[str, str]:
+    """('Yes'|'No'|'Unclear', note) from the visible text of a directory's home, submission and pricing pages."""
+    text = " ".join(texts)
+    offers = [m for m in FREE_OFFER.finditer(text) if not NOT_FREE_CONTEXT.search(text[max(0, m.start() - 15):m.end() + 15])]
+    prices = []
+    per_year = {"year": 1, "yr": 1, "annum": 1, "annually": 1, "yearly": 1, "pa": 1, "p.a.": 1, "quarter": 4, "month": 12, "mo": 12, "monthly": 12, "pm": 12, "p.m.": 12, "week": 52, "wk": 52, "listing": 1}
+    for m in PRICE.finditer(text):
+        amount = float((m.group(1) or m.group(3) or "0").replace(",", ""))
+        unit = (m.group(2) or re.search(r"(yearly|monthly|annually|p\.?a\.?|p\.?m\.?)\s*$", m.group(0), re.I).group(1)).lower().replace(".", "")
+        if amount > 0: prices.append((amount * per_year.get(unit, 1), m.group(0).strip()))   # compare by yearly cost
+    cheapest = min(prices)[1] if prices else ""
+    if PAID_ONLY.search(text): return "No", f"Paid only{' - from ' + cheapest if cheapest else ''}"
+    if offers and prices: return "Yes", f"Free listing (paid upgrades from {cheapest})"
+    if offers: return "Yes", "Free listing"
+    if prices: return "No", f"Paid - from {cheapest}"
+    return "Unclear", "Not confirmed - check before submitting"
 DIRECTORY_SIGNAL = re.compile(r"business\s+directory|local\s+businesses|find\s+(?:a\s+)?(?:local\s+)?business|business\s+listings?|yellow\s*pages|search\s+businesses|browse\s+categories", re.I)
 COUNTRY_TLDS = {"AU": ".au", "NZ": ".nz", "GB": ".uk", "CA": ".ca", "US": ".us", "IE": ".ie", "PH": ".ph", "SG": ".sg", "IN": ".in", "ZA": ".za"}
 
@@ -107,9 +138,18 @@ def _check_directory(url: str, country: str, cc: str | None) -> dict | None:
                 submit = target; break
     looks_like_directory = bool(submit) or bool(DIRECTORY_SIGNAL.search(text))
     if not looks_like_directory: return None
-    submit_text = lbd._visible_text(lbd._fetch_html(submit, timeout=6)) if submit else ""
-    evidence = text + " " + submit_text
-    free = "No" if PAID_ONLY.search(evidence) else ("Yes" if FREE_SIGNAL.search(evidence) else "Unclear")
+    submit_html = lbd._fetch_html(submit, timeout=6) if submit else ""
+    texts = [text, lbd._visible_text(submit_html)]
+    # pricing / plans pages linked from the homepage or submission page (up to 2)
+    pricing = []
+    for page_html, base in ((html, home), (submit_html, submit or home)):
+        for href, label in re.findall(r'<a[^>]+href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', page_html or "", re.I | re.S):
+            target = urljoin(base, href.strip()); label_text = re.sub(r"<[^>]+>", " ", label)
+            if target.startswith("http") and lbd.normalize_domain(target).endswith(lbd.normalize_domain(home)) and \
+               (PRICING_LINK.search(urlparse(target).path) or re.search(r"pricing|plans|packages|advertise|premium|membership", label_text, re.I)) and target not in pricing and target.rstrip("/") != (submit or "").rstrip("/"):
+                pricing.append(target)
+    for url_ in pricing[:2]: texts.append(lbd._visible_text(lbd._fetch_html(url_, timeout=6)))
+    free, cost = listing_cost(texts)
     title = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
     host = lbd.normalize_domain(home)
     tld = COUNTRY_TLDS.get(cc or "", "")
@@ -118,7 +158,7 @@ def _check_directory(url: str, country: str, cc: str | None) -> dict | None:
     elif re.search(r"\.(?:com|net|org|biz|info|online|co)$", host): fit = "International"
     else: fit = "Other country"
     return {"site": home, "domain": host, "title": lbd._clean_name(title.group(1))[:90] if title else host, "submission_url": submit or home,
-            "free": free, "country_fit": fit, "has_submit": bool(submit)}
+            "free": free, "cost": cost, "country_fit": fit, "has_submit": bool(submit)}
 
 
 def discover_directories(info: dict, category: str, city: str, state: str, country: str, competitors: list[str], api_key: str,
@@ -129,7 +169,7 @@ def discover_directories(info: dict, category: str, city: str, state: str, count
     competitor_names = [c.split("|")[0].strip() for c in competitors if c.split("|")[0].strip()]
     competitor_sites = {_site_key(c.split("|")[1]) for c in competitors if "|" in c and c.split("|")[1].strip()}
     search = lbd.brave_search if provider.lower() == "brave" else lbd.tavily_search
-    candidates: dict[str, dict] = {}; errors: list[str] = []; checked: set[str] = set(); results: list[dict] = []
+    candidates: dict[str, dict] = {}; errors: list[str] = []; checked: set[str] = set(); results: list[dict] = []; paid_skipped: list[str] = []
     def run(query):
         try:
             try: return search(api_key, query, country, 20, "basic", exclude_directories=False)
@@ -142,7 +182,7 @@ def discover_directories(info: dict, category: str, city: str, state: str, count
             if cancelled and cancelled(): break
             batch = queries[start:start + 4]
             stats = lambda done: {"searches_done": done, "searches_total": len(queries), "checked": len(checked), "found": len(results),
-                                  "free": sum(r["free"] == "Yes" for r in results), "target": target}
+                                  "free": sum(r["free"] == "Yes" for r in results), "paid_skipped": len(paid_skipped), "target": target}
             if progress: progress(f"Searching for directories ({start + len(batch)}/{len(queries)} searches)", len(results), stats(start))
             for (query, source), found in zip(batch, search_pool.map(lambda q: run(q[0]), batch)):
                 for item in found:
@@ -154,17 +194,19 @@ def discover_directories(info: dict, category: str, city: str, state: str, count
             if progress: progress(f"Checking {len(todo)} possible director{'y' if len(todo) == 1 else 'ies'}", len(results), stats(start + len(batch)))
             for key, verdict in zip(todo, check_pool.map(lambda k: _check_directory(candidates[k]["url"], country, cc), todo)):
                 if not verdict: continue
+                if verdict["free"] == "No": paid_skipped.append(verdict["domain"]); continue   # paid directories are never offered
                 sources = candidates[key]["sources"]
                 verdict["found_via"] = ", ".join(sorted(sources))
                 verdict["competitors"] = sum(1 for s in sources if s.startswith("competitor"))
                 results.append(verdict)
                 if progress: progress(f"Found {verdict['domain']}", len(results), stats(start + len(batch)))
-            if len([r for r in results if r["free"] != "No"]) >= target: break
+            if sum(r["free"] == "Yes" for r in results) >= target: break   # stop once enough confirmed-free directories
     rank = lambda r: (r["free"] == "No", -r["competitors"], not r["has_submit"], r["free"] != "Yes", r["country_fit"] not in (country, f"Lists {country} businesses"))
     results.sort(key=rank)
     if progress: progress(f"Found {len(results)} new director{'y' if len(results) == 1 else 'ies'}", len(results),
                           {"searches_done": len(queries), "searches_total": len(queries), "checked": len(checked), "found": len(results),
-                           "free": sum(r["free"] == "Yes" for r in results), "target": target})
+                           "free": sum(r["free"] == "Yes" for r in results), "paid_skipped": len(paid_skipped), "target": target})
+    if paid_skipped: errors.append(f"Skipped {len(paid_skipped)} paid director{'y' if len(paid_skipped) == 1 else 'ies'}: {', '.join(paid_skipped[:15])}")
     return results[: max(target, 1) * 2], errors
 
 
