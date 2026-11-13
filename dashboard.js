@@ -89,14 +89,34 @@ async function uploadWorkbook(file){if(!file)return;if(!tokenValue()){setText('v
   setText('validation','Ready. New directories will be added to the "'+d.sheet+'" tab as a new month group; everything else in the file stays exactly as it is.');setDirStatus('Workbook loaded. Check the details and click Discover directories.')}
  catch(e){workbookUpload=null;setText('validation','Could not use this file: '+(e.message||e))}}
 (function(){const drop=$('workbookDrop');if(!drop)return;['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('drag')}));['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('drag')}));drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f)uploadWorkbook(f)})})();
+/* ---- progress card for Discover Directories ---- */
+let dirTimer=null,dirStarted=0;
+const DIR_STEPS=['upload','search','verify','done'];
+function dirStep(step,title,detail){document.querySelectorAll('#dirProgress .progress-steps li').forEach((li,n)=>{const i=DIR_STEPS.indexOf(step);li.classList.toggle('complete',n<i||step==='done');li.classList.toggle('active',n===i&&step!=='done')});if(title)setText('dirProgressText',title);setText('dirProgressDetail',detail||'')}
+function dirTick(){const s=Math.floor((Date.now()-dirStarted)/1000);setText('dirProgressTime',Math.floor(s/60)+':'+String(s%60).padStart(2,'0'))}
+function dirStats(m){if(!m)return '';const s=[];if(m.searches_total)s.push(m.searches_done+' of '+m.searches_total+' searches');if(m.checked)s.push(m.checked+' site'+(m.checked===1?'':'s')+' checked');if(m.found!=null)s.push(m.found+' found'+(m.free?' ('+m.free+' free)':''));return s.join(' · ')}
+function dirProgressStart(target){const w=$('dirProgress');if(!w)return;w.classList.remove('done','failed');w.classList.add('active');dirStarted=Date.now();clearInterval(dirTimer);dirTimer=setInterval(dirTick,1000);dirTick();
+ setText('dirProgressCount','0');setText('dirProgressTarget','/ '+target+' directories');setText('dirProgressPercent','Starting…');setText('dirProgressStats','');
+ const bar=$('dirProgressBar');bar.style.width='';bar.classList.add('indeterminate');dirStep('search','Starting the search…','Workbook loaded · '+(workbookUpload?workbookUpload.existing_count+' directories already used':''))}
+function dirProgressUpdate(d){const m=d.metrics||{},found=Math.max(0,d.current||0),target=d.total||m.target||0;
+ setText('dirProgressCount',String(found));setText('dirProgressTarget','/ '+target+' directories');setText('dirProgressStats',dirStats(m));
+ const share=Math.max(target?found/target:0,m.searches_total?m.searches_done/m.searches_total:0);const bar=$('dirProgressBar');
+ if(share>0){const p=Math.min(99,Math.round(share*100));bar.classList.remove('indeterminate');bar.style.width=p+'%';setText('dirProgressPercent',p+'%')}else{bar.classList.add('indeterminate');setText('dirProgressPercent',d.status==='queued'?'Queued':'Starting…')}
+ const msg=d.message||'';if(d.status==='queued')return dirStep('search','Queued on the server…','Starting in a moment');
+ if(/^checking|^found /i.test(msg))dirStep('verify','Checking directories…',msg+' — live, free, and has an add-business page?');else dirStep('search','Searching for directories…',msg)}
+function dirProgressFinish(ok,message,d){const w=$('dirProgress');if(!w)return;clearInterval(dirTimer);dirTick();w.classList.add(ok?'done':'failed');
+ const bar=$('dirProgressBar');bar.classList.remove('indeterminate');
+ if(d&&ok){const m=d.metrics||{};setText('dirProgressCount',String(d.current||0));setText('dirProgressStats',dirStats(m));bar.style.width='100%';setText('dirProgressPercent','100%');dirStep('done',(d.current?'Discovery complete':'Discovery finished'),message)}
+ else{bar.style.width='0%';setText('dirProgressPercent','');document.querySelectorAll('#dirProgress .progress-steps li.active').forEach(li=>li.classList.remove('active'));setText('dirProgressText',d&&d.status==='stopped'?'Discovery stopped':'Discovery failed');setText('dirProgressDetail',message||'')}}
 async function startDiscovery(){if(!workbookUpload){setDirStatus('Upload the client workbook first.');return}if(!tokenValue()){setDirStatus('Enter the API token at the top right.');$('cloudToken').focus();return}
- const btn=$('discoverStart');btn.disabled=true;btn.innerHTML='<span class="btn-spin" aria-hidden="true"></span>Discovering…';$('results').classList.add('hidden');dirResults=[];
+ const btn=$('discoverStart');btn.disabled=true;btn.innerHTML='<span class="btn-spin" aria-hidden="true"></span>Discovering…';$('results').classList.add('hidden');hideEmpty('discoverEmpty');dirResults=[];dirProgressStart(Number(value('target'))||20);
  try{const r=await fetch(cloudUrl()+'/api/citations/discover',{method:'POST',headers:dirHeaders({'Content-Type':'application/json'}),body:JSON.stringify({upload_id:workbookUpload.upload_id,category:value('category'),city:value('city'),state:value('dirState'),country:value('country'),competitors:value('competitors'),provider:value('provider'),target:Number(value('target'))||20})});const d=await r.json();if(!r.ok)throw Error(d.detail||r.statusText);dirJob=d.id;setDirStatus('Searching for directories…');pollDiscovery()}
- catch(e){setDirStatus(e.message||String(e));btn.disabled=false;btn.textContent='Discover directories'}}
-async function stopDiscovery(){if(!dirJob)return;try{await fetch(cloudUrl()+'/api/jobs/'+dirJob+'/stop',{method:'POST',headers:dirHeaders()});setDirStatus('Stopping…')}catch(_){}}
+ catch(e){setDirStatus(e.message||String(e));dirProgressFinish(false,e.message||String(e));btn.disabled=false;btn.textContent='Discover directories'}}
+async function stopDiscovery(){if(!dirJob)return;try{await fetch(cloudUrl()+'/api/jobs/'+dirJob+'/stop',{method:'POST',headers:dirHeaders()});setDirStatus('Stopping…');dirStep('verify','Stopping…','Finishing the sites being checked, then showing what was found')}catch(_){}}
 async function pollDiscovery(){if(!dirJob)return;try{const r=await fetch(cloudUrl()+'/api/jobs/'+dirJob,{headers:dirHeaders()}),d=await r.json();if(!r.ok)throw Error(d.detail||'Could not read the search');setDirStatus(d.message||d.status);
+ if(d.status==='completed')dirProgressFinish(true,d.message,d);else if(['failed','stopped'].includes(d.status))dirProgressFinish(false,d.message,d);else dirProgressUpdate(d);
  if(['completed','failed','stopped'].includes(d.status)){const btn=$('discoverStart');btn.disabled=false;btn.textContent='Discover directories';if(d.results){dirResults=d.results;renderDirectories()}return}
- setTimeout(pollDiscovery,2000)}catch(e){setDirStatus(e.message||String(e));const btn=$('discoverStart');btn.disabled=false;btn.textContent='Discover directories'}}
+ setTimeout(pollDiscovery,1500)}catch(e){setDirStatus(e.message||String(e));dirProgressFinish(false,'Lost contact with the server: '+(e.message||e));const btn=$('discoverStart');btn.disabled=false;btn.textContent='Discover directories'}}
 function renderDirectories(){hideEmpty('discoverEmpty');const box=$('results');box.classList.remove('hidden');box.classList.add('lead-results');
  if(!dirResults.length){box.innerHTML='<p class="help">No new directories found. Try a broader category, add competitors, or another country spelling.</p>';return}
  const freeCls=f=>f==='Yes'?'free-yes':f==='No'?'free-no':'free-unclear';
