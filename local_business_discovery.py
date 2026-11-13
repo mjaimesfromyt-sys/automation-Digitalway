@@ -12,12 +12,14 @@ from openpyxl.styles import Font, PatternFill
 from tavily import TavilyClient
 
 
-def tavily_search(api_key: str, query: str, country: str, max_results: int = 10) -> list[dict[str, str]]:
-    response = TavilyClient(api_key=api_key).search(query=query, search_depth="advanced", max_results=max_results)
+def tavily_search(api_key: str, query: str, country: str, max_results: int = 10, depth: str = "advanced") -> list[dict[str, str]]:
+    client = TavilyClient(api_key=api_key)
+    try: response = client.search(query=query, search_depth=depth, max_results=max_results, exclude_domains=sorted(AGGREGATOR_DOMAINS)[:100])
+    except TypeError: response = client.search(query=query, search_depth=depth, max_results=max_results)
     return [{"title": item.get("title", ""), "url": item.get("url", ""), "snippet": item.get("content", "")} for item in response.get("results", [])]
 
 
-def brave_search(api_key: str, query: str, country: str, max_results: int = 10) -> list[dict[str, str]]:
+def brave_search(api_key: str, query: str, country: str, max_results: int = 10, depth: str = "advanced") -> list[dict[str, str]]:
     request = Request("https://api.search.brave.com/res/v1/web/search?" + urlencode({"q": query, "count": max_results}), headers={"Accept": "application/json", "X-Subscription-Token": api_key, "User-Agent": "LocalCitationAutomation/1.0"})
     with urlopen(request, timeout=20) as response:
         data = json.loads(response.read().decode("utf-8"))
@@ -358,27 +360,73 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
     if contacts.get('phone') and audit.get('nap','').startswith('Phone mismatch'): audit['nap']='Phone verified on site'
     name=choose_business_name(result.get('title',''),result.get('url',''),page_html+contacts.get('_html',''),category,town,state,country); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
     return LocalBusinessLead(name,town,state,country,business_category=category,full_address=address,phone=phone,email=email,website=website,trade_type=category,map_pack_ranking=ranking,website_https_status=audit['https'],mobile_friendly_status=audit['mobile'],page_title_status=audit['title'],meta_description_status=audit['meta_desc'],localbusiness_schema_status=audit['schema'],site_response_time=audit['speed'],nap_consistency_status=audit['nap'],local_landing_pages_status=audit['landing'],seo_opportunity_level=level,seo_opportunity_summary='; '.join(issues) or 'No major website issue detected',rating=rating or 0,reviews=reviews,issues=', '.join(issues),priority=level,contact_method='Email' if email!='Not found' else 'Phone',date_researched=str(date.today()),pitch_hook=f"Your {category} business has an opportunity to become more visible in {town}.",source_url=result.get('url',''),search_query=query)
-def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None):
+EXTRA_TERMS = ["consultant", "specialist", "firm", "studio", "experts", "contractor", "contact us", "about us", "reviews", "small business"]
+
+
+def _expansion_stages(category, town, state, country, mode, radius_km, suburbs):
+    """Ever-wider groups of (label, location, queries). Later stages are only used when earlier ones run dry."""
+    yield "town", town, _query_variations(category, town, state, country, mode, radius_km, [])
+    for suburb in suburbs:
+        yield f"suburb {suburb}", suburb, [f"{category} {suburb} {state}", f"{category} company {suburb} {state}"]
+    yield "more wording", town, [f"{category} {term} {town} {state}" for term in EXTRA_TERMS]
+    seen = {s.lower() for s in suburbs} | {town.lower()}
+    for radius in dict.fromkeys([radius_km, min(100, radius_km * 2), min(100, radius_km * 4), 100]):
+        for suburb in nearby_suburbs(town, state, country, radius, limit=25):
+            if suburb.lower() in seen: continue
+            seen.add(suburb.lower())
+            yield f"suburb {suburb} (within {radius} km)", suburb, [f"{category} {suburb} {state}", f"{category} services {suburb} {state}"]
+    yield "state-wide", town, [f"{category} {state} {country}", f"{category} company {state}", f"{category} services {state} {country}", f"local {category} {state}", f"{category} agency {state}", f"{category} business {state} {country}"]
+
+
+def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None):
+    """Keep searching ever-wider areas until `target` leads are found, or a safety limit is hit."""
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
     if not all(value.strip() for value in (category,town,state,country,api_key)): raise ValueError('Category, town, state, country, and search API key are required')
     if mode.lower() not in {'quick','standard','deep'}: raise ValueError('Search mode must be Quick, Standard, or Deep')
-    search=tavily_search if provider.lower()=='tavily' else brave_search; queries=_query_variations(category,town,state,country,mode,radius_km,suburbs or [])[:max_queries or {'quick':3,'standard':12,'deep':40}[mode.lower()]]; leads=[];errors=[];seen=set();rejected=0
-    for query in queries:
-        if cancelled and cancelled(): break
-        try: results=search(api_key,query,state,min(20,max(10,target)))
-        except TypeError: results=search(api_key,query,state)
-        except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
-        for result in results:
-            if cancelled and cancelled(): break
-            if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; continue
-            from types import SimpleNamespace
-            preview=SimpleNamespace(business_name=_business_name(result.get('title',''),result.get('url','')))
-            if not _relevant_business(preview,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
-            domain=normalize_domain(result.get('url','')); key=domain or re.sub(r'[^a-z0-9]','',preview.business_name.lower())
-            if key in seen: continue
-            if progress: progress(f'Checking {domain or preview.business_name} for contact details',len(leads))
-            lead=make_lead(result,category,town,state,country,query,str(result.get('map_pack_ranking','Not available from this search provider')))
-            seen.add(key);leads.append(lead)
-            if progress: progress(f'Qualified {len(leads)}/{target}: {lead.business_name}',len(leads),{'candidates':len(leads)+rejected,'rejected':rejected,'queries':len(queries)})
-            if len(leads)>=target:return leads,errors
-    if len(leads)<target: errors.append(f'Only {len(leads)} qualified businesses found after {len(queries)} search queries; {rejected} unrelated result(s) rejected')
+    search=tavily_search if provider.lower()=='tavily' else brave_search
+    max_queries=max_queries or min(150, max(40, target*4)); time_budget_s=time_budget_s or 20*60
+    started=time.time(); leads=[]; errors=[]; seen=set(); rejected=0; queries_run=0; used_queries=set(); areas=[]
+    def report(message):
+        if progress: progress(message,len(leads),{'candidates':len(leads)+rejected,'rejected':rejected,'queries':queries_run,'areas':len(areas)})
+    def build(item):
+        result, query, location = item
+        try: return make_lead(result,category,location,state,country,query,str(result.get('map_pack_ranking','Not available from this search provider')))
+        except Exception as exc: errors.append(f"Could not process {result.get('url','')}: {type(exc).__name__}: {exc}"); return None
+    stop_reason=''
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for label, location, stage_queries in _expansion_stages(category,town,state,country,mode,radius_km,suburbs or []):
+            if len(leads)>=target or stop_reason: break
+            areas.append(label)
+            for query in stage_queries:
+                if len(leads)>=target: break
+                if cancelled and cancelled(): stop_reason='Search was stopped'; break
+                if queries_run>=max_queries: stop_reason=f'Stopped at the safety limit of {max_queries} searches'; break
+                if time.time()-started>time_budget_s: stop_reason=f'Stopped at the {time_budget_s//60}-minute time limit'; break
+                if query.lower() in used_queries: continue
+                used_queries.add(query.lower()); queries_run+=1
+                report(f'Found {len(leads)}/{target} - searching {label}')
+                depth='advanced' if label=='town' else 'basic'
+                try: results=search(api_key,query,state,20,depth)
+                except TypeError:
+                    try: results=search(api_key,query,state,20)
+                    except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
+                except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
+                candidates=[]
+                for result in results:
+                    if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; continue
+                    preview=SimpleNamespace(business_name=_business_name(result.get('title',''),result.get('url','')))
+                    if not _relevant_business(preview,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
+                    key=normalize_domain(result.get('url','')) or re.sub(r'[^a-z0-9]','',preview.business_name.lower())
+                    if key in seen: continue
+                    seen.add(key); candidates.append((result,query,location))
+                while candidates and len(leads)<target:
+                    batch=candidates[:max(1,min(6,target-len(leads)))]; candidates=candidates[len(batch):]
+                    report(f'Found {len(leads)}/{target} - checking {len(batch)} website(s) for contact details')
+                    for lead in pool.map(build,batch):
+                        if lead and len(leads)<target:
+                            leads.append(lead); report(f'Qualified {len(leads)}/{target}: {lead.business_name}')
+    if len(leads)<target:
+        why=stop_reason or 'No more matching businesses were found'
+        errors.append(f'{why}: found {len(leads)} of {target} after {queries_run} searches across {len(areas)} area(s) (widest: {areas[-1] if areas else town}); {rejected} unrelated result(s) rejected')
     return leads,errors
