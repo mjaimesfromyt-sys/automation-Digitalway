@@ -252,6 +252,15 @@ def osm_query(category: str, lat: float, lon: float, radius_km: float = 10) -> d
 _PLACE_LISTS: dict[str, Any] = {}
 
 
+@app.get("/api/categories", include_in_schema=False)
+def business_categories() -> Any:
+    """Business categories for the Lead Finder category picker (users can still type their own)."""
+    if "categories" not in _PLACE_LISTS:
+        lines = (ROOT / "assets" / "business_categories.txt").read_text(encoding="utf-8").splitlines()
+        _PLACE_LISTS["categories"] = sorted({line.strip() for line in lines if line.strip() and not line.startswith("#")}, key=str.lower)
+    return JSONResponse(_PLACE_LISTS["categories"], headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/api/places/countries", include_in_schema=False)
 def place_countries() -> Any:
     from local_business_discovery import list_countries
