@@ -21,16 +21,20 @@ function progressStart(target){const w=$('businessProgress');if(!w)return;w.clas
 setText('businessProgressCount','0');setText('businessProgressTarget','/ '+(target||0)+' leads');setText('businessProgressPercent','0%');setText('businessProgressStats','');
 const bar=$('businessProgressBar');bar.style.width='';bar.classList.add('indeterminate');setButtonBusy(true);progressStep('map','Looking up the area on the map…','Finding the town and nearby businesses on OpenStreetMap')}
 function progressStep(step,title,detail){setStep(step);if(title)setText('businessProgressText',title);setText('businessProgressDetail',detail||'')}
+function progressStatsText(m){m=m||{};const s=[];if(m.queries)s.push(m.queries+' search'+(m.queries===1?'':'es'));
+if(m.map_places!=null)s.push('map: '+m.map_places+' place'+(m.map_places===1?'':'s')+', '+(m.suburbs||0)+' suburb'+(m.suburbs===1?'':'s'));
+if(m.rejected){const r=Object.entries(m.reasons||{}).filter(([,n])=>n>0).map(([k,n])=>n+' '+k).join(', ');s.push(m.rejected+' rejected'+(r?' ('+r+')':''))}
+if(m.out_of_area)s.push(m.out_of_area+' out of area');return s.join(' · ')}
 function progressUpdate(d){const w=$('businessProgress');if(!w)return;const total=d.total||0,cur=Math.max(0,d.current||0),m=d.metrics||{};
 setText('businessProgressCount',String(cur));setText('businessProgressTarget','/ '+total+' leads');
 const bar=$('businessProgressBar');if(total&&cur>0){const p=Math.min(100,Math.round(cur*100/total));bar.classList.remove('indeterminate');bar.style.width=p+'%';setText('businessProgressPercent',p+'%')}else{bar.classList.add('indeterminate');setText('businessProgressPercent',d.status==='queued'?'Queued':'Starting…')}
-const stats=[];if(m.queries)stats.push(m.queries+' search'+(m.queries===1?'':'es'));if(m.rejected)stats.push(m.rejected+' rejected');if(m.out_of_area)stats.push(m.out_of_area+' out of area');setText('businessProgressStats',stats.join(' · '));
+setText('businessProgressStats',progressStatsText(m));
 if(d.status==='queued')return progressStep('search','Queued on the server…','Your search will start in a moment');
 const step=stepFromMessage(d.message);progressStep(step,step==='verify'?'Checking websites and contact details…':'Searching for businesses…',d.message||'')}
 function progressFinish(ok,message,d){const w=$('businessProgress');if(!w)return;clearInterval(progressTimer);tickProgressTime();setButtonBusy(false);w.classList.add(ok?'done':'failed');
 const bar=$('businessProgressBar');bar.classList.remove('indeterminate');bar.style.width='0%';setText('businessProgressPercent','0%');
 if(d){const total=d.total||0,cur=d.current||0;setText('businessProgressCount',String(cur));if(total){const p=Math.min(100,Math.round(cur*100/total));bar.style.width=p+'%';setText('businessProgressPercent',p+'%')}}
-if(ok){setStep('done');progressStep('done',d&&d.total&&d.current<d.total?'Search finished':'Search complete',message)}else{document.querySelectorAll('#businessProgress .progress-steps li.active').forEach(li=>li.classList.remove('active'));setText('businessProgressText','Search failed');setText('businessProgressDetail',message||'')}}
+if(d&&d.metrics)setText('businessProgressStats',progressStatsText(d.metrics));if(ok){setStep('done');progressStep('done',d&&d.total&&d.current<d.total?'Search finished':'Search complete',message)}else{document.querySelectorAll('#businessProgress .progress-steps li.active').forEach(li=>li.classList.remove('active'));setText('businessProgressText','Search failed');setText('businessProgressDetail',message||'')}}
 function setBusinessProgress(status,current,total){progressUpdate({status,current,total})}
 async function withTimeout(promise,ms){let t;const timer=new Promise((_,rej)=>{t=setTimeout(()=>rej(Error('timeout')),ms)});try{return await Promise.race([promise,timer])}finally{clearTimeout(t)}}
 function kmBetween(a,b,c,d){const r=x=>x*Math.PI/180,h=Math.sin(r(c-a)/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(r(d-b)/2)**2;return 12742*Math.asin(Math.sqrt(h))}
