@@ -6,6 +6,7 @@ import io
 import os
 import secrets
 import threading
+import time
 from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timezone
@@ -94,10 +95,17 @@ def asset(name: str) -> Any:
     return Response((ROOT / "assets" / name).read_bytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
+_OSM_STATUS: tuple[bool, float] = (False, 0.0)
+
+
 @app.get("/api/providers", include_in_schema=False)
 def providers() -> dict[str, bool]:
     """Which search providers are configured (never returns the keys themselves)."""
-    return {"google_places": bool(os.getenv("GOOGLE_PLACES_API_KEY")), "web_search": bool(os.getenv("SEARCH_API_KEY"))}
+    global _OSM_STATUS
+    if time.time() - _OSM_STATUS[1] > 600:
+        from local_business_discovery import osm_available
+        _OSM_STATUS = (osm_available(), time.time())
+    return {"google_places": bool(os.getenv("GOOGLE_PLACES_API_KEY")), "web_search": bool(os.getenv("SEARCH_API_KEY")), "openstreetmap": _OSM_STATUS[0]}
 
 
 @app.get("/health")
