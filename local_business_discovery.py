@@ -73,6 +73,11 @@ AGGREGATOR_DOMAINS = {
     "cliniko.com", "nookal.com", "whatclinic.com", "ratemds.com", "healthshare.com.au", "healthdirect.gov.au", "naturaltherapypages.com.au",
     "therapytribe.com", "psychologytoday.com", "findahealthcareprofessional.com.au", "massagefinder.com.au", "bookme.com.au", "groupon.com.au",
     "scoopon.com.au", "realestate.com.au", "domain.com.au", "businessesforsale.com.au", "linktr.ee", "beacons.ai", "carrd.co",
+    # document / content hosting
+    "issuu.com", "scribd.com", "yumpu.com", "slideshare.net", "pdfcoffee.com", "dokumen.pub", "calameo.com", "flipsnack.com", "anyflip.com",
+    "fliphtml5.com", "docplayer.net", "studocu.com", "coursehero.com", "academia.edu", "researchgate.net", "prezi.com", "google.com.au",
+    "archive.org", "pinterest.com.au",
+    # (free website builders such as wixsite.com / wordpress.com / weebly.com are NOT blocked: small businesses use them)
 }
 NON_BUSINESS_TLDS = (".org", ".org.au", ".gov", ".gov.au", ".edu", ".edu.au", ".asn.au", ".id.au", ".org.nz", ".govt.nz", ".org.uk", ".gov.uk")
 LISTING_PATH = re.compile(r"/(?:biz|listing|listings|company-profile|companies|profile|profiles|directory|place|places|members?|business-directory|local|find|search|categories|category|tag|tags|location|locations)/[^/]+", re.I)
@@ -129,7 +134,7 @@ def _query_variations(category: str, town: str, state: str, country: str, mode: 
 
 def _suburbs_within(known, town, state, country, radius_km, limit):
     """Nearby suburb names within radius_km: from the browser-supplied list when given, else OpenStreetMap."""
-    if known is not None:
+    if known:   # an empty list means the browser lookup failed, not that there are no suburbs
         return [name for name, km in known if km <= radius_km and name.lower() != town.lower()][:limit]
     return nearby_suburbs(town, state, country, radius_km, limit=limit)
 
@@ -634,6 +639,14 @@ def _many_businesses_on_page(html: str, country: str) -> bool:
         return False
 
 
+class Reject(str):
+    """Why make_lead() turned a result down (counted per reason in the search diagnostics)."""
+
+
+REJECT_LABELS = {"directory": "directories, lists & platforms", "profile": "profiles on other sites", "not_local": "not local",
+                 "wrong_category": "wrong category", "closed": "closed businesses", "error": "could not be checked"}
+
+
 def make_lead(result,category,town,state,country,query,ranking="Not available from this search provider",search_town=None,nearby=None):
     text=' '.join((result.get('title',''),result.get('snippet',''))); name=_business_name(result.get('title',''),result.get('url','')); phone=_phone(text); email=_email(text); website=result.get('url','') or 'None found'; rating=_rating(text); reviews=_reviews(text); issues=[]
     if reviews==0: issues.append('zero visible reviews')
@@ -652,11 +665,11 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
     audit=dict(_audit_website(website,phone,town)); page_html=audit.pop('_html','')
     found_url=result.get('url','')
     found_html=page_html if not found_url or found_url.rstrip('/')==website.rstrip('/') else _fetch_html(found_url)
-    if not place and (_looks_like_listing_page(found_html) or _looks_like_listing_page(page_html)): return None
+    if not place and (_looks_like_listing_page(found_html) or _looks_like_listing_page(page_html)): return Reject('directory')
     if not place and website!='None found':
-        if _profile_on_other_site(result.get('title',''),result.get('url',''),found_html,category,town,state,country): return None
-        if _many_businesses_on_page(found_html,country): return None
-    if place and not _relevant_business(SimpleNamespace(business_name=place['name']),category,result.get('snippet','')) and not _site_matches_category(page_html,category): return None
+        if _profile_on_other_site(result.get('title',''),result.get('url',''),found_html,category,town,state,country): return Reject('profile')
+        if _many_businesses_on_page(found_html,country): return Reject('directory')
+    if place and not _relevant_business(SimpleNamespace(business_name=place['name']),category,result.get('snippet','')) and not _site_matches_category(page_html,category): return Reject('wrong_category')
     contacts=find_contacts(website,page_html,country) if website!='None found' else {}
     region=_region(country)
     if contacts.get('phone'): phone=contacts['phone']
@@ -666,7 +679,7 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
         places=[town, search_town or town] + list(nearby or [])
         site_text=found_html+page_html+contacts.get('_html','')
         evidence=site_text+' '+address if site_text.strip() else f"{result.get('title','')} {result.get('snippet','')} {address}"   # site unreachable: use the search result
-        if not _mentions_place(evidence, places): return None   # not a local business
+        if not _mentions_place(evidence, places): return Reject('not_local')
     if place:
         phone=_format_phone(place.get('phone',''),region) or place.get('phone') or phone; address=place.get('address') or address
         if place.get('email') and email=='Not found': email=place['email']
@@ -723,14 +736,14 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
     search=brave_search if provider.lower()=='brave' else tavily_search
     max_queries=max_queries or min(150, max(40, target*4)); time_budget_s=time_budget_s or 20*60
     started=time.time(); leads=[]; errors=[]; seen=set(); rejected=0; out_of_area=0; queries_run=0; used_queries=set(); areas=[]
-    stop=SimpleNamespace(reason='')
+    stop=SimpleNamespace(reason=''); reasons={}
     local_places=list(suburbs or [])+[name for name,_ in (known_suburbs or [])]   # places that count as 'local'
     def report(message):
-        if progress: progress(message,len(leads),{'candidates':len(leads)+rejected,'rejected':rejected,'out_of_area':out_of_area,'queries':queries_run,'areas':len(areas)})
+        if progress: progress(message,len(leads),{'map_places':len(osm_data.get('elements',[])) if osm_data else None,'suburbs':len(known_suburbs) if known_suburbs else 0,'candidates':len(leads)+rejected,'rejected':rejected,'out_of_area':out_of_area,'queries':queries_run,'areas':len(areas),'reasons':{REJECT_LABELS.get(k,k):v for k,v in sorted(reasons.items(),key=lambda kv:-kv[1])}})
     def build(item):
         result, query, location, ranking = item
         try: return make_lead(result,category,location,state,country,query,ranking,search_town=town,nearby=local_places)
-        except Exception as exc: errors.append(f"Could not process {result.get('url','')}: {type(exc).__name__}: {exc}"); return None
+        except Exception as exc: errors.append(f"Could not process {result.get('url','')}: {type(exc).__name__}: {exc}"); return Reject('error')
     def can_continue():
         if len(leads)>=target or stop.reason: return False
         if cancelled and cancelled(): stop.reason='Search was stopped'
@@ -743,7 +756,7 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
             batch=candidates[:max(1,min(6,target-len(leads)))]; candidates=candidates[len(batch):]
             report(f'Found {len(leads)}/{target} - checking {len(batch)} business(es)')
             for lead in pool.map(build,batch):
-                if lead is None: rejected+=1; continue
+                if lead is None or isinstance(lead,Reject): rejected+=1; reasons[lead or 'error']=reasons.get(lead or 'error',0)+1; continue
                 key=_name_key(lead.business_name)
                 twin=next((i for i,other in enumerate(leads) if key and _name_key(other.business_name)==key),None)
                 if twin is not None:
@@ -794,7 +807,7 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
                     candidates=[]
                     for rank,result in enumerate(results,page*20+1):
                         info=result['place']
-                        if info.get('status') and info['status']!='OPERATIONAL': rejected+=1; continue
+                        if info.get('status') and info['status']!='OPERATIONAL': rejected+=1; reasons['closed']=reasons.get('closed',0)+1; continue
                         if center and info.get('lat') is not None and distance_km(center,(info['lat'],info['lon']))>radius*1.1: out_of_area+=1; continue
                         key=normalize_domain(result.get('url','')) if result.get('url') and not _is_aggregator(result['url'],'') else 'place:'+info.get('id','')
                         if key in seen: continue
@@ -822,13 +835,15 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
                     except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
                     candidates=[]
                     for result in results:
-                        if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; continue
                         preview=SimpleNamespace(business_name=_business_name(result.get('title',''),result.get('url','')))
-                        if not _relevant_business(preview,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
-                        key=normalize_domain(result.get('url','')) or re.sub(r'[^a-z0-9]','',preview.business_name.lower())
-                        if key in seen: continue
-                        seen.add(key); candidates.append((result,query,location,'Not available from this search provider'))
+                        key=result.get('url','').split('#')[0].rstrip('/').lower() if _is_aggregator(result.get('url',''),result.get('title','')) else (normalize_domain(result.get('url','')) or re.sub(r'[^a-z0-9]','',preview.business_name.lower()))
+                        if key in seen: continue   # each site/page is judged (and counted) once
+                        seen.add(key)
+                        if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; reasons['directory']=reasons.get('directory',0)+1; continue
+                        if not _relevant_business(preview,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; reasons['wrong_category']=reasons.get('wrong_category',0)+1; continue
+                        candidates.append((result,query,location,'Not available from this search provider'))
                     add(candidates,pool)
+    report(f'Finished: {len(leads)}/{target}')
     if len(leads)<target:
         why=stop.reason or 'No more matching businesses were found'
         errors.append(f'{why}: found {len(leads)} of {target} after {queries_run} searches across {len(areas)} area(s) (widest: {areas[-1] if areas else town}); {rejected} unrelated and {out_of_area} out-of-area result(s) rejected')
