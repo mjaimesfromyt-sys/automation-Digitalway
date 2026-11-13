@@ -140,7 +140,9 @@ def _suburbs_within(known, town, state, country, radius_km, limit):
 
 
 def nearby_suburbs(town: str, state: str, country: str, radius_km: int, limit: int = 15) -> list[str]:
-    """Real nearby suburbs/towns from OpenStreetMap, closest first. Returns [] if the lookup fails."""
+    """Real nearby suburbs/towns, closest first: bundled data for Australia, else OpenStreetMap. [] if unknown."""
+    center = place_locate(town, state, country)
+    if center: return [name for name, _ in place_nearby(center, radius_km, country) if name.lower() != town.strip().lower()][:limit]
     headers = {"User-Agent": "LocalCitationAutomation/1.0"}
     try:
         url = "https://nominatim.openstreetmap.org/search?" + urlencode({"q": f"{town}, {state}, {country}", "format": "json", "limit": 1})
@@ -297,12 +299,19 @@ def _audit_website(url,phone,town):
     except Exception as exc: return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":f"Failed: {type(exc).__name__}"}
 COUNTRY_REGIONS = {"australia": "AU", "new zealand": "NZ", "united states": "US", "usa": "US", "united states of america": "US", "united kingdom": "GB", "uk": "GB", "england": "GB", "canada": "CA", "philippines": "PH", "ireland": "IE", "singapore": "SG", "india": "IN", "south africa": "ZA"}
 JUNK_EMAIL = re.compile(r"\.(?:png|jpe?g|gif|svg|webp|css|js)$|@(?:\d+x|example\.|domain\.|email\.|yourdomain|sentry|wixpress|.*\.wix\.com)|^(?:name|your|user|username|email|john|jane)@", re.I)
-AU_ADDRESS = re.compile(r"((?:(?:Level|Suite|Unit|Shop)\s+\d+[A-Za-z]?,?\s+)?\d+[A-Za-z]?(?:[-/]\d+[A-Za-z]?)?\s+[A-Z][A-Za-z' ]{1,40}?\s(?:Street|St|Road|Rd|Avenue|Ave|Drive|Dr|Highway|Hwy|Parade|Pde|Court|Ct|Place|Pl|Lane|Ln|Boulevard|Blvd|Way|Crescent|Cres|Terrace|Tce|Close|Esplanade|Grove|Circuit|Cct)\.?,?\s+[A-Z][A-Za-z ]{1,30}?,?\s+(?:VIC|NSW|QLD|WA|SA|TAS|ACT|NT)\s+\d{4})")
+AU_ADDRESS = re.compile(r"((?:(?:Level|Suite|Unit|Shop)\s+\d+[A-Za-z]?(?:,\s*|/|\s+))?\d+[A-Za-z]?(?:[-/]\d+[A-Za-z]?)?\s+[A-Z][A-Za-z' ]{1,40}?\s(?:Street|St|Road|Rd|Avenue|Ave|Drive|Dr|Highway|Hwy|Parade|Pde|Court|Ct|Place|Pl|Lane|Ln|Boulevard|Blvd|Way|Crescent|Cres|Terrace|Tce|Close|Esplanade|Grove|Circuit|Cct)\.?,?\s+[A-Z][A-Za-z ]{1,30}?,?\s+(?:VIC|NSW|QLD|WA|SA|TAS|ACT|NT)\s+\d{4})")
+
+
+STREET_TYPES = r"(?:Street|St|Road|Rd|Avenue|Ave|Drive|Dr|Highway|Hwy|Boulevard|Blvd|Lane|Ln|Way|Court|Ct|Place|Pl|Parkway|Pkwy|Circle|Cir|Terrace|Crescent|Close|Square|Sq)"
+# US / Canada: "123 Main St, Austin, TX 78701" / "100 King St W, Toronto, ON M5X 1A9"
+NA_ADDRESS = re.compile(rf"(\d+[A-Za-z]?\s+[A-Z][A-Za-z0-9' .]{{1,40}}?\s{STREET_TYPES}\.?(?:\s+[NSEW]\.?)?(?:,?\s+(?:Suite|Ste|Unit|#)\s*[\w-]+)?,?\s+[A-Z][A-Za-z .'-]{{1,30}},?\s+(?:[A-Z]{{2}})\s+(?:\d{{5}}(?:-\d{{4}})?|[A-Z]\d[A-Z]\s?\d[A-Z]\d))")
+# UK: "12 High Street, Manchester M1 1AE"
+UK_ADDRESS = re.compile(rf"(\d+[A-Za-z]?\s+[A-Z][A-Za-z' .]{{1,40}}?\s{STREET_TYPES}\.?,?\s+[A-Z][A-Za-z .'-]{{1,30}},?\s+[A-Z]{{1,2}}\d[A-Z\d]?\s?\d[A-Z]{{2}})")
 
 
 def _region(country: str) -> str | None:
     value = (country or "").strip()
-    return value.upper() if len(value) == 2 else COUNTRY_REGIONS.get(value.lower())
+    return country_code(value) or COUNTRY_REGIONS.get(value.lower()) or (value.upper() if len(value) == 2 else None)
 
 
 def _format_phone(raw: str, region: str | None) -> str:
@@ -381,7 +390,7 @@ def extract_contacts(html: str, country: str = "", website: str = "") -> dict[st
     except Exception:
         pass
     emails += re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}", re.sub(r"\\?u00[0-9a-fA-F]{2}", " ", text))
-    addresses += [re.sub(r"\s+", " ", a) for a in AU_ADDRESS.findall(text)]
+    addresses += [re.sub(r"\s+", " ", a) for pattern in (AU_ADDRESS, NA_ADDRESS, UK_ADDRESS) for a in pattern.findall(text)]
     # clean up, keep first valid of each
     phone = next((f for f in (_format_phone(p, region) for p in phones) if f), "")
     clean = [e.strip().strip(".").lower() for e in emails if e and "@" in e]
@@ -450,11 +459,114 @@ def find_contacts(website: str, first_html: str, country: str) -> dict[str, str]
     return found
 
 
+# ---- Bundled place data (GeoNames, CC BY 4.0 - see assets/world_places.NOTICE.md) ----------------------------
+ASSETS = Path(__file__).resolve().parent / "assets"
+COUNTRY_ALIASES = {"usa": "US", "us": "US", "u.s.": "US", "u.s.a.": "US", "america": "US", "united states of america": "US", "uk": "GB", "u.k.": "GB",
+                   "england": "GB", "scotland": "GB", "wales": "GB", "northern ireland": "GB", "great britain": "GB", "britain": "GB", "uae": "AE",
+                   "korea": "KR", "south korea": "KR", "russia": "RU", "vietnam": "VN", "czech republic": "CZ", "holland": "NL", "the netherlands": "NL",
+                   "ivory coast": "CI", "turkey": "TR", "türkiye": "TR", "the philippines": "PH", "phillipines": "PH", "philipines": "PH"}
+# common state/province abbreviations whose GeoNames region codes are numeric
+REGION_ALIASES = {"AU": {"act": "01", "nsw": "02", "nt": "03", "qld": "04", "sa": "05", "tas": "06", "vic": "07", "wa": "08"},
+                  "CA": {"ab": "01", "bc": "02", "mb": "03", "nb": "04", "nl": "05", "ns": "07", "on": "08", "pe": "09", "pei": "09", "qc": "10", "sk": "11", "yt": "12", "nt": "13", "nu": "14"},
+                  "GB": {"england": "ENG", "scotland": "SCT", "wales": "WLS", "northern ireland": "NIR"}}
+_COUNTRIES: dict[str, str] | None = None
+_REGIONS: dict[str, dict[str, str]] | None = None
+_PLACES: dict[str, list[tuple[str, str, str, float, float, int]]] = {}
+
+
+def country_code(country: str) -> str | None:
+    """ISO country code for what the user typed: 'Australia', 'AU', 'AUS', 'UK', 'United States'..."""
+    global _COUNTRIES
+    if _COUNTRIES is None:
+        _COUNTRIES = {}
+        try:
+            for line in (ASSETS / "world_countries.tsv").read_text(encoding="utf-8").splitlines()[1:]:
+                iso2, iso3, name = line.split("\t")
+                _COUNTRIES[iso2.lower()] = iso2; _COUNTRIES[iso3.lower()] = iso2; _COUNTRIES[name.lower()] = iso2
+        except Exception:
+            pass
+    value = (country or "").strip().lower()
+    return COUNTRY_ALIASES.get(value) or _COUNTRIES.get(value) or _COUNTRIES.get(re.sub(r"^the\s+", "", value))
+
+
+def _region_code(cc: str, state: str) -> str | None:
+    """GeoNames region (admin1) code for a state/province/region name or abbreviation, or None if unknown."""
+    global _REGIONS
+    if _REGIONS is None:
+        import gzip
+        _REGIONS = {}
+        try:
+            with gzip.open(ASSETS / "world_admin1.tsv.gz", "rt", encoding="utf-8") as handle:
+                next(handle)
+                for line in handle:
+                    code, name, ascii_name = line.rstrip("\n").split("\t")
+                    country, region = code.split(".", 1)
+                    table = _REGIONS.setdefault(country, {})
+                    for key in (name, ascii_name, region): table[key.lower()] = region
+        except Exception:
+            pass
+    value = (state or "").strip().lower()
+    if not value: return None
+    return REGION_ALIASES.get(cc, {}).get(value) or _REGIONS.get(cc, {}).get(value) or _REGIONS.get(cc, {}).get(re.sub(r"^(state|province|region) of\s+", "", value))
+
+
+def _places(cc: str) -> list[tuple[str, str, str, float, float, int]]:
+    """(name, ascii name, region, lat, lon, population) for one country, loaded on first use."""
+    if cc not in _PLACES:
+        import gzip
+        rows = []
+        try:
+            with gzip.open(ASSETS / "world_places.tsv.gz", "rt", encoding="utf-8") as handle:
+                next(handle)
+                prefix = cc + "\t"
+                for line in handle:
+                    if not line.startswith(prefix): continue
+                    _, region, name, ascii_name, lat, lon, pop = line.rstrip("\n").split("\t")
+                    rows.append((name, ascii_name or name, region, float(lat), float(lon), int(pop or 0)))
+        except Exception:
+            pass
+        _PLACES[cc] = rows
+    return _PLACES[cc]
+
+
+def place_locate(town: str, state: str = "", country: str = "") -> tuple[float, float] | None:
+    """Centre of a town/suburb from the bundled data (no network). State narrows the match when recognised."""
+    cc = country_code(country)
+    if not cc or not town.strip(): return None
+    wanted = town.strip().lower()
+    matches = [p for p in _places(cc) if p[0].lower() == wanted or p[1].lower() == wanted]
+    region = _region_code(cc, state)
+    if region and any(p[2] == region for p in matches): matches = [p for p in matches if p[2] == region]
+    if not matches: return None
+    best = max(matches, key=lambda p: p[5])
+    return (best[3], best[4])
+
+
+NOT_A_SUBURB = re.compile(r"\b(?:university|college|campus|airport|air base|station|military|hospital|prison|mine|port of)\b", re.I)
+
+
+def place_nearby(center: tuple[float, float], radius_km: float, country: str) -> list[tuple[str, float]]:
+    """(town/suburb, km) within radius_km of center, closest first, one entry per name (no network)."""
+    import math
+    cc = country_code(country)
+    if not cc: return []
+    dlat = radius_km / 111.0; dlon = radius_km / max(1.0, 111.0 * math.cos(math.radians(center[0])))
+    found: dict[str, tuple[str, float]] = {}
+    for name, _, _, lat, lon, _ in _places(cc):
+        if abs(lat - center[0]) > dlat or abs(lon - center[1]) > dlon: continue
+        if NOT_A_SUBURB.search(name): continue
+        km = distance_km(center, (lat, lon))
+        if km <= radius_km and (name.lower() not in found or km < found[name.lower()][1]): found[name.lower()] = (name, round(km, 1))
+    return sorted(found.values(), key=lambda item: item[1])
+
+
 _GEOCODE_CACHE: dict[str, tuple[float, float] | None] = {}
 
 
 def geocode(town: str, state: str, country: str) -> tuple[float, float] | None:
     """Town centre (lat, lon) from OpenStreetMap; None if unknown."""
+    local = place_locate(town, state, country)
+    if local: return local
     key = f"{town}|{state}|{country}".lower()
     if key not in _GEOCODE_CACHE:
         try:
@@ -514,7 +626,10 @@ OSM_CATEGORY_TAGS = {
     "plumber": ['craft="plumber"'], "electrician": ['craft="electrician"'], "carpenter": ['craft="carpenter"'], "builder": ['craft="builder"', 'office="construction_company"'],
     "roofer": ['craft="roofer"'], "painter": ['craft="painter"'], "landscaper": ['craft="gardener"', 'craft="landscaper"'], "hvac": ['craft="hvac"'],
     "swimming pool contractor": ['shop="swimming_pool"', 'craft="swimming_pool"'], "pool": ['shop="swimming_pool"'],
-    "accountant": ['office="accountant"', 'office="tax_advisor"'], "lawyer": ['office="lawyer"'], "real estate": ['office="estate_agent"'],
+    "accountant": ['office="accountant"', 'office="tax_advisor"'],
+    "insurance": ['office="insurance"'], "insurance broker": ['office="insurance"'], "insurance company": ['office="insurance"'],
+    "mortgage broker": ['office="financial"', 'office="financial_advisor"'], "finance broker": ['office="financial"', 'office="financial_advisor"'],
+    "financial planner": ['office="financial_advisor"'], "financial adviser": ['office="financial_advisor"'], "financial advisor": ['office="financial_advisor"'], "lawyer": ['office="lawyer"'], "real estate": ['office="estate_agent"'],
     "dentist": ['amenity="dentist"', 'healthcare="dentist"'], "physiotherapist": ['healthcare="physiotherapist"'], "chiropractor": ['healthcare="chiropractor"'],
     "mechanic": ['shop="car_repair"'], "hairdresser": ['shop="hairdresser"'], "beauty salon": ['shop="beauty"'], "florist": ['shop="florist"'],
     "veterinarian": ['amenity="veterinary"'], "cafe": ['amenity="cafe"'], "restaurant": ['amenity="restaurant"'], "gym": ['leisure="fitness_centre"'],
@@ -695,17 +810,22 @@ EXTRA_TERMS = ["consultant", "specialist", "firm", "studio", "experts", "contrac
 
 
 def _expansion_stages(category, town, state, country, mode, radius_km, suburbs, known=None):
-    """Ever-wider groups of (label, location, queries). Later stages are only used when earlier ones run dry."""
+    """Ever-wider groups of (label, location, queries). Later stages are only used when earlier ones run dry.
+
+    Order: the town, chosen suburbs, nearby suburbs within the radius (most productive), more wording in
+    the town, suburbs at 2x/4x the radius, then state-wide."""
     yield "town", town, _query_variations(category, town, state, country, mode, radius_km, [])
-    for suburb in suburbs:
-        yield f"suburb {suburb}", suburb, [f"{category} {suburb} {state}", f"{category} company {suburb} {state}"]
-    yield "more wording", town, [f"{category} {term} {town} {state}" for term in EXTRA_TERMS]
-    seen = {s.lower() for s in suburbs} | {town.lower()}
-    for radius in dict.fromkeys([radius_km, min(100, radius_km * 2), min(100, radius_km * 4), 100]):
-        for suburb in _suburbs_within(known, town, state, country, radius, 25):
+    seen = {town.lower()}
+    def suburb_stage(names, radius=None):
+        for suburb in names:
             if suburb.lower() in seen: continue
             seen.add(suburb.lower())
-            yield f"suburb {suburb} (within {radius} km)", suburb, [f"{category} {suburb} {state}", f"{category} services {suburb} {state}"]
+            yield (f"suburb {suburb}" + (f" (within {radius} km)" if radius else "")), suburb, [f"{category} {suburb} {state}", f"{category} services {suburb} {state}"]
+    yield from suburb_stage(suburbs)
+    yield from suburb_stage(_suburbs_within(known, town, state, country, radius_km, 25), radius_km)
+    yield "more wording", town, [f"{category} {term} {town} {state}" for term in EXTRA_TERMS]
+    for radius in dict.fromkeys([min(100, radius_km * 2), min(100, radius_km * 4), 100]):
+        if radius > radius_km: yield from suburb_stage(_suburbs_within(known, town, state, country, radius, 25), radius)
     yield "state-wide", town, [f"{category} {state} {country}", f"{category} company {state}", f"{category} services {state} {country}", f"local {category} {state}", f"{category} agency {state}", f"{category} business {state} {country}"]
 
 

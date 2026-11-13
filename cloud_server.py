@@ -143,6 +143,11 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
                 job["metrics"] = metrics; job["diagnostics"].update(metrics)
         suburbs: list[str] = []
         known = sorted(((p.name, p.km) for p in item.nearby), key=lambda x: x[1]) if item.nearby else None   # [] / missing = unknown
+        if known is None:
+            from local_business_discovery import place_locate, place_nearby
+            centre = tuple(item.osm_center) if item.osm_center else place_locate(item.town, item.state, item.country)
+            if centre: known = [(n, km) for n, km in place_nearby(centre, min(50.0, item.radius_km * 4), item.country) if n.lower() != item.town.strip().lower()] or None
+        job["diagnostics"]["nearby_source"] = "browser" if item.nearby else ("built-in" if known else "none")
         if item.expand_suburbs and item.mode != "quick":
             limit = 15 if item.mode == "deep" else 5
             if known is not None: suburbs = [n for n, km in known if km <= item.radius_km][:limit]
