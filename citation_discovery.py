@@ -45,10 +45,10 @@ def _site_key(url: str) -> str:
     return host
 
 
-def read_workbook(data: bytes) -> dict:
+def read_workbook(source) -> dict:
     """Existing citation sites and the client's business details from the Local Citations sheet."""
     import openpyxl
-    book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    book = openpyxl.load_workbook(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source, read_only=True, data_only=True)
     sheet_name = next((name for name in book.sheetnames if "citation" in name.lower()), None)
     if not sheet_name: raise ValueError("This workbook has no 'Local Citations' sheet.")
     rows = list(book[sheet_name].iter_rows(values_only=True))
@@ -179,13 +179,13 @@ def _sheet_path(z: zipfile.ZipFile, sheet_name: str) -> str:
     raise ValueError("Could not locate the sheet inside the workbook.")
 
 
-def add_directories(data: bytes, info: dict, chosen: list[dict], month_label: str | None = None) -> bytes:
+def add_directories(source, info: dict, chosen: list[dict], month_label: str | None = None, out_path: str | None = None):
     """Return a copy of the workbook with `chosen` appended to the Local Citations sheet.
 
     Only that sheet's XML changes (new <row>s with inline strings, styled like the last existing row);
     every other part of the file - images, drawings, comments, tables, other sheets - is copied unchanged."""
     if not chosen: raise ValueError("No directories selected.")
-    source = zipfile.ZipFile(io.BytesIO(data))
+    source = zipfile.ZipFile(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source)
     path = _sheet_path(source, info["sheet"])
     xml = source.read(path).decode("utf-8")
     prefix = re.match(r"<\?xml[^>]*\?>\s*<(\w+:)?worksheet", xml); p = (prefix.group(1) or "") if prefix else ""
@@ -217,9 +217,15 @@ def add_directories(data: bytes, info: dict, chosen: list[dict], month_label: st
         end_col = re.match(r"[A-Z]+", end).group(0) if re.match(r"[A-Z]+", end) else "P"
         return f'<{p}dimension ref="{start}:{max(end_col, "P", key=lambda c: (len(c), c))}{row - 1}"'
     xml = re.sub(rf'<{p}dimension ref="([^"]+)"', widen, xml, count=1)
-    out = io.BytesIO()
+    # Copy every part unchanged, entry by entry (streamed, so large workbooks never sit whole in memory),
+    # replacing only the Local Citations sheet. Returns bytes, or writes to out_path when given.
+    import shutil
+    out = out_path or io.BytesIO()
     with zipfile.ZipFile(out, "w") as target:
         for item in source.infolist():
-            payload = xml.encode("utf-8") if item.filename == path else source.read(item.filename)
-            target.writestr(item, payload, compress_type=item.compress_type)
-    return out.getvalue()
+            if item.filename == path:
+                target.writestr(item, xml.encode("utf-8"), compress_type=item.compress_type)
+            else:
+                with source.open(item) as reader, target.open(item, "w") as writer: shutil.copyfileobj(reader, writer, 1024 * 1024)
+    source.close()
+    return out_path if out_path else out.getvalue()

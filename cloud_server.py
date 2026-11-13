@@ -6,6 +6,7 @@ import io
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
 from io import BytesIO
@@ -16,7 +17,9 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
+from fastapi.concurrency import run_in_threadpool
+from starlette.background import BackgroundTask
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from pydantic import BaseModel, Field
@@ -109,17 +112,27 @@ _OSM_STATUS: tuple[bool, float, dict[str, str]] = (False, 0.0, {})
 
 
 # ---- Directory discovery for uploaded client workbooks ---------------------------------------------------------
-# Uploaded workbooks are kept in memory only (never written to disk) and expire after a few hours.
+# Uploaded workbooks are streamed to private temporary files (not kept in RAM, so large files cannot exhaust
+# the server's memory) and deleted after a few hours or when the server restarts.
 CITATION_UPLOADS: dict[str, dict[str, Any]] = {}
-MAX_WORKBOOK_BYTES = 25 * 1024 * 1024
+MAX_WORKBOOK_MB = int(os.getenv("MAX_WORKBOOK_MB", "200"))
+MAX_WORKBOOK_BYTES = MAX_WORKBOOK_MB * 1024 * 1024
+UPLOAD_DIR = os.path.join(tempfile.gettempdir(), "citation_uploads")
 UPLOAD_TTL_SECONDS = 4 * 3600
 CANCELLED_JOBS: set[str] = set()
 
 
+def _discard_upload(key: str) -> None:
+    entry = CITATION_UPLOADS.pop(key, None)
+    if entry:
+        try: os.remove(entry["path"])
+        except OSError: pass
+
+
 def _prune_uploads() -> None:
     now = time.time()
-    for key in [k for k, v in CITATION_UPLOADS.items() if now - v["created"] > UPLOAD_TTL_SECONDS]: CITATION_UPLOADS.pop(key, None)
-    while len(CITATION_UPLOADS) > 40: CITATION_UPLOADS.pop(min(CITATION_UPLOADS, key=lambda k: CITATION_UPLOADS[k]["created"]))
+    for key in [k for k, v in CITATION_UPLOADS.items() if now - v["created"] > UPLOAD_TTL_SECONDS]: _discard_upload(key)
+    while len(CITATION_UPLOADS) > 40: _discard_upload(min(CITATION_UPLOADS, key=lambda k: CITATION_UPLOADS[k]["created"]))
 
 
 class DirectoryDiscovery(BaseModel):
@@ -141,20 +154,31 @@ class DirectoryApproval(BaseModel):
 
 @app.post("/api/citations/upload", dependencies=[Depends(require_token)], include_in_schema=False)
 async def upload_workbook(request: Request, x_filename: str = Header(default="workbook.xlsx")) -> dict[str, Any]:
-    """Upload a client workbook (raw .xlsx body). Returns what was found in its Local Citations sheet."""
-    data = await request.body()
-    if not data: raise HTTPException(400, "The file is empty.")
-    if len(data) > MAX_WORKBOOK_BYTES: raise HTTPException(413, "The workbook is larger than 25 MB.")
-    if not data.startswith(b"PK"): raise HTTPException(400, "Please upload an Excel .xlsx file.")
-    from citation_discovery import read_workbook
-    try: info = read_workbook(data)
-    except ValueError as exc: raise HTTPException(422, str(exc))
-    except Exception as exc: raise HTTPException(422, f"Could not read this workbook: {type(exc).__name__}")
+    """Upload a client workbook (raw .xlsx body), streamed to a private temp file. Returns what its Local Citations sheet holds."""
     _prune_uploads()
+    os.makedirs(UPLOAD_DIR, mode=0o700, exist_ok=True)
     upload_id = f"wb-{secrets.token_urlsafe(12)}"
-    CITATION_UPLOADS[upload_id] = {"data": data, "info": info, "filename": os.path.basename(unquote(x_filename))[:150] or "workbook.xlsx", "created": time.time()}
+    path = os.path.join(UPLOAD_DIR, upload_id + ".xlsx"); size = 0; head = b""
+    try:
+        with open(path, "wb") as handle:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_WORKBOOK_BYTES: raise HTTPException(413, f"The workbook is larger than {MAX_WORKBOOK_MB} MB.")
+                if len(head) < 4: head += chunk[:4]
+                handle.write(chunk)
+        if not size: raise HTTPException(400, "The file is empty.")
+        if not head.startswith(b"PK"): raise HTTPException(400, "Please upload an Excel .xlsx file.")
+        from citation_discovery import read_workbook
+        try: info = await run_in_threadpool(read_workbook, path)
+        except ValueError as exc: raise HTTPException(422, str(exc))
+        except Exception as exc: raise HTTPException(422, f"Could not read this workbook: {type(exc).__name__}")
+    except BaseException:
+        try: os.remove(path)
+        except OSError: pass
+        raise
+    CITATION_UPLOADS[upload_id] = {"path": path, "size": size, "info": info, "filename": os.path.basename(unquote(x_filename))[:150] or "workbook.xlsx", "created": time.time()}
     client = {k: info["client"].get(k, "") for k in ("name", "website", "category", "phone", "address")}
-    return {"upload_id": upload_id, "sheet": info["sheet"], "existing_count": len(info["existing"]), "client": client, "town": info["town"], "state": info["state"]}
+    return {"upload_id": upload_id, "sheet": info["sheet"], "existing_count": len(info["existing"]), "client": client, "town": info["town"], "state": info["state"], "size_mb": round(size / 1048576, 1)}
 
 
 def run_directory_discovery(job_id: str, item: DirectoryDiscovery) -> None:
@@ -199,12 +223,16 @@ def apply_citations(upload_id: str, item: DirectoryApproval) -> Any:
     results = job["results"]
     chosen = [results[i] for i in dict.fromkeys(item.indexes) if 0 <= i < len(results)]
     from citation_discovery import add_directories
-    try: data = add_directories(upload["data"], upload["info"], chosen, item.month_label)
-    except ValueError as exc: raise HTTPException(422, str(exc))
+    out_path = os.path.join(UPLOAD_DIR, f"out-{secrets.token_urlsafe(8)}.xlsx")
+    try: add_directories(upload["path"], upload["info"], chosen, item.month_label, out_path=out_path)
+    except ValueError as exc:
+        try: os.remove(out_path)
+        except OSError: pass
+        raise HTTPException(422, str(exc))
     base = re.sub(r"\.xlsx$", "", upload["filename"], flags=re.I)
     name = re.sub(r"[^\w .()-]", "_", f"{base} - updated.xlsx")
-    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    return FileResponse(out_path, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename=name,
+                        background=BackgroundTask(os.remove, out_path))
 
 
 @app.get("/api/osm-query", dependencies=[Depends(require_token)], include_in_schema=False)
