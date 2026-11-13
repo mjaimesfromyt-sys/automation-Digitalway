@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.concurrency import run_in_threadpool
 from starlette.background import BackgroundTask
 from openpyxl import Workbook
@@ -246,6 +246,35 @@ def osm_query(category: str, lat: float, lon: float, radius_km: float = 10) -> d
     radius = min(50.0, max(1.0, radius_km) * 4)
     suburbs = f'[out:json][timeout:20];node(around:{int(radius * 1000)},{lat},{lon})[place~"^(suburb|town|village|city|neighbourhood|hamlet)$"][name];out;'
     return {"query": _osm_query(category, (lat, lon), radius), "suburbs_query": suburbs, "radius_km": radius, "servers": list(OVERPASS_SERVERS)}
+
+
+# ---- Location pickers (country -> state/region -> town), from the bundled place data -------------------------
+_PLACE_LISTS: dict[str, Any] = {}
+
+
+@app.get("/api/places/countries", include_in_schema=False)
+def place_countries() -> Any:
+    from local_business_discovery import list_countries
+    if "countries" not in _PLACE_LISTS: _PLACE_LISTS["countries"] = list_countries()
+    return JSONResponse(_PLACE_LISTS["countries"], headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/places/regions", include_in_schema=False)
+def place_regions(country: str) -> Any:
+    from local_business_discovery import list_regions
+    key = "r:" + country.strip().lower()
+    if key not in _PLACE_LISTS: _PLACE_LISTS[key] = list_regions(country)
+    return JSONResponse(_PLACE_LISTS[key], headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/places/towns", include_in_schema=False)
+def place_towns(country: str, region: str) -> Any:
+    from local_business_discovery import list_towns
+    key = f"t:{country.strip().lower()}:{region.strip().lower()}"
+    if key not in _PLACE_LISTS:
+        if len(_PLACE_LISTS) > 400: _PLACE_LISTS.clear()
+        _PLACE_LISTS[key] = list_towns(country, region)
+    return JSONResponse(_PLACE_LISTS[key], headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/api/providers", include_in_schema=False)
