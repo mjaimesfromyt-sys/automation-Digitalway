@@ -167,13 +167,13 @@ def nearby_suburbs(town: str, state: str, country: str, radius_km: int, limit: i
     except Exception:
         return []
 
-LEAD_COLUMNS = ["Lead #", "Business Name", "Business Category", "Full Address", "Town", "State", "Country", "Phone", "Email", "Website", "Google Maps URL", "Social Media URLs", "GBP Claimed Status", "Last Review Date", "Owner Name", "Years in Business", "Trade Type", "Current Map Pack Ranking", "Est. Google Rating", "Est. Google Reviews", "Top GBP Issues", "Priority", "Research Round", "Best Contact Method", "Outreach Status", "Lead Source", "Date Discovered", "Website HTTPS Status", "Mobile-Friendly Status", "Page Title Status", "Meta Description Status", "LocalBusiness Schema Status", "Site Response Time (sec)", "NAP Consistency Status", "Local Landing Pages Status", "SEO Opportunity Level", "SEO Opportunity Summary", "Pitch Hook", "Source URL", "Search Query"]
+LEAD_COLUMNS = ["Lead #", "Business Name", "Business Category", "Full Address", "Town", "State", "Country", "Phone", "Email", "Website", "Google Maps URL", "Google Place ID", "Social Media URLs", "GBP Claimed Status", "Last Review Date", "Owner Name", "Years in Business", "Trade Type", "Current Map Pack Ranking", "Est. Google Rating", "Est. Google Reviews", "Top GBP Issues", "Priority", "Research Round", "Best Contact Method", "Outreach Status", "Lead Source", "Date Discovered", "Website HTTPS Status", "Mobile-Friendly Status", "Page Title Status", "Meta Description Status", "LocalBusiness Schema Status", "Site Response Time (sec)", "NAP Consistency Status", "Local Landing Pages Status", "SEO Opportunity Level", "SEO Opportunity Summary", "Pitch Hook", "Source URL", "Search Query"]
 
 @dataclass
 class LocalBusinessLead:
-    business_name: str; town: str; state: str; country: str = ""; business_category: str = ""; full_address: str = "Not found"; google_maps_url: str = "Not found"; social_media_urls: str = "Not found"; gbp_claimed_status: str = "Not verified"; last_review_date: str = "Not found"; lead_source: str = "Public search result"; website_https_status: str = "Not checked"; mobile_friendly_status: str = "Not checked"; page_title_status: str = "Not checked"; meta_description_status: str = "Not checked"; localbusiness_schema_status: str = "Not checked"; site_response_time: str = "Not checked"; nap_consistency_status: str = "Not checked"; local_landing_pages_status: str = "Not checked"; seo_opportunity_level: str = ""; seo_opportunity_summary: str = ""; phone: str = "Not found"; email: str = "Not found"; website: str = "None found"; owner_name: str = "Not publicly named"; years_in_business: str = "Not found"; trade_type: str = ""; map_pack_ranking: str = "Not available from this search provider"; rating: float = 0.0; reviews: int = 0; issues: str = ""; priority: str = "MEDIUM"; research_round: str = "Round 1"; contact_method: str = "Phone"; outreach_status: str = ""; date_researched: str = ""; pitch_hook: str = ""; source_url: str = ""; search_query: str = ""
+    business_name: str; town: str; state: str; country: str = ""; business_category: str = ""; full_address: str = "Not found"; google_maps_url: str = "Not found"; place_id: str = "Not found"; social_media_urls: str = "Not found"; gbp_claimed_status: str = "Not verified"; last_review_date: str = "Not found"; lead_source: str = "Public search result"; website_https_status: str = "Not checked"; mobile_friendly_status: str = "Not checked"; page_title_status: str = "Not checked"; meta_description_status: str = "Not checked"; localbusiness_schema_status: str = "Not checked"; site_response_time: str = "Not checked"; nap_consistency_status: str = "Not checked"; local_landing_pages_status: str = "Not checked"; seo_opportunity_level: str = ""; seo_opportunity_summary: str = ""; phone: str = "Not found"; email: str = "Not found"; website: str = "None found"; owner_name: str = "Not publicly named"; years_in_business: str = "Not found"; trade_type: str = ""; map_pack_ranking: str = "Not available from this search provider"; rating: float = 0.0; reviews: int = 0; issues: str = ""; priority: str = "MEDIUM"; research_round: str = "Round 1"; contact_method: str = "Phone"; outreach_status: str = ""; date_researched: str = ""; pitch_hook: str = ""; source_url: str = ""; search_query: str = ""
     def row(self, number: int) -> list[object]:
-        values=asdict(self); return [number]+[values[key] for key in ("business_name","business_category","full_address","town","state","country","phone","email","website","google_maps_url","social_media_urls","gbp_claimed_status","last_review_date","owner_name","years_in_business","trade_type","map_pack_ranking","rating","reviews","issues","priority","research_round","contact_method","outreach_status","lead_source","date_researched","website_https_status","mobile_friendly_status","page_title_status","meta_description_status","localbusiness_schema_status","site_response_time","nap_consistency_status","local_landing_pages_status","seo_opportunity_level","seo_opportunity_summary","pitch_hook","source_url","search_query")]
+        values=asdict(self); return [number]+[values[key] for key in ("business_name","business_category","full_address","town","state","country","phone","email","website","google_maps_url","place_id","social_media_urls","gbp_claimed_status","last_review_date","owner_name","years_in_business","trade_type","map_pack_ranking","rating","reviews","issues","priority","research_round","contact_method","outreach_status","lead_source","date_researched","website_https_status","mobile_friendly_status","page_title_status","meta_description_status","localbusiness_schema_status","site_response_time","nap_consistency_status","local_landing_pages_status","seo_opportunity_level","seo_opportunity_summary","pitch_hook","source_url","search_query")]
 
 def _phone(text):
     for match in re.finditer(r"(?:\+?\(?\d[\d(). -]{7,}\d)",text):
@@ -799,6 +799,23 @@ REJECT_LABELS = {"directory": "directories, lists & platforms", "profile": "prof
                  "wrong_category": "wrong category", "closed": "closed businesses", "error": "could not be checked"}
 
 
+PLACE_ID_PATTERNS = (
+    re.compile(r"(?:place_?id|placeid|query_place_id)(?:=|%3D|:|%3A)\s*([A-Za-z0-9_-]{20,})", re.I),   # review links, maps URLs, embeds
+    re.compile(r"\b(ChIJ[A-Za-z0-9_-]{19,})"),                                                          # bare Google Place IDs
+)
+
+
+def find_place_id(html: str) -> str:
+    """Google Place ID linked from a business's own pages (e.g. a 'Leave us a review' link or Google Maps embed)."""
+    from urllib.parse import unquote
+    text = unquote(html or "")
+    for pattern in PLACE_ID_PATTERNS:
+        for match in pattern.finditer(text):
+            value = match.group(1)
+            if value.startswith(("ChIJ", "GhIJ", "EhI", "Ei", "IhoS")) and 20 <= len(value) <= 300: return value
+    return ""
+
+
 def make_lead(result,category,town,state,country,query,ranking="Not available from this search provider",search_town=None,nearby=None):
     text=' '.join((result.get('title',''),result.get('snippet',''))); name=_business_name(result.get('title',''),result.get('url','')); phone=_phone(text); email=_email(text); website=result.get('url','') or 'None found'; rating=_rating(text); reviews=_reviews(text); issues=[]
     if reviews==0: issues.append('zero visible reviews')
@@ -848,8 +865,15 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
     name=place['name'] if place else choose_business_name(result.get('title',''),result.get('url',''),page_html+contacts.get('_html',''),category,town,state,country); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
     lead=LocalBusinessLead(name,town,state,country,business_category=category,full_address=address,phone=phone,email=email,website=website,trade_type=category,map_pack_ranking=ranking,website_https_status=audit['https'],mobile_friendly_status=audit['mobile'],page_title_status=audit['title'],meta_description_status=audit['meta_desc'],localbusiness_schema_status=audit['schema'],site_response_time=audit['speed'],nap_consistency_status=audit['nap'],local_landing_pages_status=audit['landing'],seo_opportunity_level=level,seo_opportunity_summary='; '.join(issues) or 'No major website issue detected',rating=rating or 0,reviews=reviews,issues=', '.join(issues),priority=level,contact_method='Email' if email!='Not found' else 'Phone',date_researched=str(date.today()),pitch_hook=f"Your {category} business has an opportunity to become more visible in {town}.",source_url=result.get('url',''),search_query=query)
     if place:
-        lead.google_maps_url=place.get('maps_url') or lead.google_maps_url; lead.lead_source='OpenStreetMap' if place.get('source')=='osm' else 'Google Business Profile (Google Places)'
+        lead.google_maps_url=place.get('maps_url') or lead.google_maps_url
+        lead.lead_source='OpenStreetMap' if place.get('source')=='osm' else 'Google Business Profile (Google Places)'
+        if place.get('source')!='osm' and str(place.get('id','')).strip(): lead.place_id=str(place['id']).strip()   # Google Places id = Place ID
         if social!='Not found': lead.social_media_urls=social
+    if lead.place_id=='Not found':
+        found_id=find_place_id(found_html+page_html+contacts.get('_html',''))   # linked from the business's own site
+        if found_id: lead.place_id=found_id
+    if lead.place_id!='Not found' and lead.google_maps_url=='Not found':
+        lead.google_maps_url=f"https://www.google.com/maps/place/?q=place_id:{lead.place_id}"
     return lead
 EXTRA_TERMS = ["consultant", "specialist", "firm", "studio", "experts", "contractor", "contact us", "about us", "reviews", "small business"]
 

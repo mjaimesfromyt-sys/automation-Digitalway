@@ -141,7 +141,7 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .lead-table tr:last-child td{border-bottom:0}
 .lead-table tbody tr:hover td{background:#fdf7fa}
 .lead-table .num{color:var(--faint);width:40px;font-variant-numeric:tabular-nums}
-.lead-table .name{font-weight:600;color:var(--ink);min-width:220px}
+.lead-table .name{font-weight:600;color:var(--ink);min-width:300px}
 .lead-table .name a{display:block;margin-top:3px;font-weight:400;font-size:12.5px;color:var(--blue);text-decoration:none;word-break:break-all}
 .lead-table td a{color:var(--blue);text-decoration:none}
 .lead-table td a:hover{text-decoration:underline}
@@ -210,7 +210,7 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 }
 @media (max-width:600px){.progress-steps li{font-size:0}.progress-meta{flex-wrap:wrap}#workbookLabel b{max-width:200px}}
 @media (prefers-reduced-motion:reduce){.spinner,.btn-spin,.progress-bar.indeterminate,.progress-steps li.active:before{animation:none}}
-.content{position:relative}.panel-head h2:before{content:"";display:inline-block;width:6px;height:18px;margin-right:10px;border-radius:3px;background:linear-gradient(180deg,#c42a68,#7b0b3a);vertical-align:-3px}/* slim page scrollbar in the brand tint */.main{scrollbar-width:thin;scrollbar-color:#d9b3c5 transparent}.main::-webkit-scrollbar{width:6px}.main::-webkit-scrollbar-track{background:transparent}.main::-webkit-scrollbar-thumb{background:#d9b3c5;border-radius:6px}.main::-webkit-scrollbar-thumb:hover{background:#9b1450}/* wide tables keep a thin, subtle horizontal scrollbar so hidden columns stay reachable */.lead-table-wrap{scrollbar-width:thin;scrollbar-color:#e3cbd7 transparent}.lead-table-wrap::-webkit-scrollbar{height:6px}.lead-table-wrap::-webkit-scrollbar-thumb{background:#e3cbd7;border-radius:6px}.lead-table-wrap::-webkit-scrollbar-track{background:transparent}.field textarea{scrollbar-width:thin}.progress-meta .pm-stats{flex:1;min-width:0}.progress-meta .pm-time{margin-left:auto;font-variant-numeric:tabular-nums}.dir-table .cost-note{display:block;margin-top:2px;font-size:11.5px;color:var(--muted);font-weight:400;max-width:220px}</style>
+.content{position:relative}.panel-head h2:before{content:"";display:inline-block;width:6px;height:18px;margin-right:10px;border-radius:3px;background:linear-gradient(180deg,#c42a68,#7b0b3a);vertical-align:-3px}/* slim page scrollbar in the brand tint */.main{scrollbar-width:thin;scrollbar-color:#d9b3c5 transparent}.main::-webkit-scrollbar{width:6px}.main::-webkit-scrollbar-track{background:transparent}.main::-webkit-scrollbar-thumb{background:#d9b3c5;border-radius:6px}.main::-webkit-scrollbar-thumb:hover{background:#9b1450}/* wide tables keep a thin, subtle horizontal scrollbar so hidden columns stay reachable */.lead-table-wrap{scrollbar-width:thin;scrollbar-color:#e3cbd7 transparent}.lead-table-wrap::-webkit-scrollbar{height:6px}.lead-table-wrap::-webkit-scrollbar-thumb{background:#e3cbd7;border-radius:6px}.lead-table-wrap::-webkit-scrollbar-track{background:transparent}.field textarea{scrollbar-width:thin}.progress-meta .pm-stats{flex:1;min-width:0}.progress-meta .pm-time{margin-left:auto;font-variant-numeric:tabular-nums}.dir-table .cost-note{display:block;margin-top:2px;font-size:11.5px;color:var(--muted);font-weight:400;max-width:220px}.lead-table .pid{display:flex;align-items:center;gap:6px;margin-top:6px;font-weight:400}.lead-table .pid-label{white-space:nowrap;font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}.lead-table .pid code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink-2);background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lead-table .copy{border:1px solid var(--line);background:var(--surface);color:var(--blue);border-radius:5px;padding:1px 8px;font-size:11.5px;font-weight:600;cursor:pointer}.lead-table .copy:hover{border-color:var(--blue)}.lead-table .copy.copied{color:var(--green-ink);border-color:#a7dfbf;background:var(--green-soft)}</style>
 </head>
 <body>
 <div class="shell">
@@ -359,6 +359,6 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
   </main>
 </div>
 <footer class="bottom"><i class="dot"></i><span id="bottomStatus">Ready</span><span class="status">Online automation</span></footer>
-<script src="/dashboard.js?v=20" defer></script>
+<script src="/dashboard.js?v=21" defer></script>
 </body>
 </html>
