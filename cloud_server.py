@@ -117,7 +117,8 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
             job["diagnostics"]["suburbs"] = suburbs
         leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs)
         job["diagnostics"]["qualified"] = len(leads)
-        job.update(status="completed", message=f"Found {len(leads)} local business lead(s)", current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
+        message = f"Found all {len(leads)} local business leads" if len(leads) >= item.target else f"Found {len(leads)} of {item.target} leads. {errors[-1].split(':')[0] if errors else 'No more matching businesses were found'}."
+        job.update(status="completed", message=message, current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
         job["export_rows"] = job["results"]
     except Exception as exc:
         job.update(status="failed", message=f"Online business discovery failed: {type(exc).__name__}: {exc}", error=f"{type(exc).__name__}: {exc}")
