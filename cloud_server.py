@@ -53,6 +53,8 @@ class OnlineBusinessSearch(BaseModel):
     mode: str = Field(default="standard", pattern=r"^(quick|standard|deep)$")
     radius_km: int = Field(default=10, ge=5, le=50)
     expand_suburbs: bool = False
+    osm_center: list[float] | None = Field(default=None, min_length=2, max_length=2)
+    osm_elements: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
 
 
 class JobCreate(BaseModel):
@@ -98,6 +100,14 @@ def asset(name: str) -> Any:
 _OSM_STATUS: tuple[bool, float, dict[str, str]] = (False, 0.0, {})
 
 
+@app.get("/api/osm-query", dependencies=[Depends(require_token)], include_in_schema=False)
+def osm_query(category: str, lat: float, lon: float, radius_km: float = 10) -> dict[str, Any]:
+    """Overpass query for the browser to run (public Overpass servers throttle shared cloud IPs)."""
+    from local_business_discovery import OVERPASS_SERVERS, _osm_query
+    radius = min(50.0, max(1.0, radius_km) * 4)
+    return {"query": _osm_query(category, (lat, lon), radius), "radius_km": radius, "servers": list(OVERPASS_SERVERS)}
+
+
 @app.get("/api/providers", include_in_schema=False)
 def providers() -> dict[str, Any]:
     """Which search providers are configured (never returns the keys themselves)."""
@@ -130,7 +140,7 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
             job.update(message="Finding nearby suburbs")
             suburbs = nearby_suburbs(item.town, item.state, item.country, item.radius_km, limit=15 if item.mode == "deep" else 5)
             job["diagnostics"]["suburbs"] = suburbs
-        leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs, places_key=os.getenv("GOOGLE_PLACES_API_KEY", ""))
+        leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs, places_key=os.getenv("GOOGLE_PLACES_API_KEY", ""), use_osm=_OSM_STATUS[0], osm_data={"elements": item.osm_elements} if item.osm_elements is not None else None, osm_center=item.osm_center)
         job["diagnostics"]["qualified"] = len(leads)
         message = f"Found all {len(leads)} local business leads" if len(leads) >= item.target else f"Found {len(leads)} of {item.target} leads. {errors[-1].split(':')[0] if errors else 'No more matching businesses were found'}."
         job.update(status="completed", message=message, current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
