@@ -1,0 +1,225 @@
+"""Discover new local-citation directories for a client workbook.
+
+Reads the "Local Citations" sheet of an uploaded client workbook, finds free, live business directories the
+client is not yet listed on, and writes the approved ones back into that sheet - editing only that sheet's
+XML inside the .xlsx so images, drawings, comments and tables elsewhere in the workbook are preserved.
+"""
+from __future__ import annotations
+
+import io
+import re
+import time
+import zipfile
+from collections import Counter
+from datetime import date
+from urllib.parse import urljoin, urlparse
+from xml.sax.saxutils import escape
+
+import local_business_discovery as lbd
+
+# Column layout of the "Local Citations" sheet (row 1 is the header).
+COLUMNS = {"site": "B", "da": "C", "ss": "D", "type": "E", "website": "F", "name": "G", "description": "H", "category": "I",
+           "phone": "J", "address": "K", "email": "L", "username": "M", "password": "N", "live_link": "O", "remarks": "P"}
+CLIENT_FIELDS = ("website", "name", "description", "category", "phone", "address", "email")
+NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+# Sites that are never useful citations (search engines, social media we don't submit to, news, reference).
+NOT_DIRECTORIES = {"google.com", "google.com.au", "bing.com", "youtube.com", "wikipedia.org", "reddit.com", "quora.com", "medium.com",
+                   "twitter.com", "x.com", "tiktok.com", "pinterest.com", "instagram.com", "linkedin.com", "amazon.com", "ebay.com",
+                   "seek.com.au", "indeed.com", "glassdoor.com", "abc.net.au", "news.com.au", "smh.com.au", "theage.com.au",
+                   "bbc.co.uk", "nytimes.com", "forbes.com", "github.com", "apple.com", "microsoft.com", "issuu.com", "scribd.com"}
+SUBMIT_LINK = re.compile(r"add\s+(?:your\s+|a\s+)?(?:business|listing|company)|list\s+your\s+(?:business|company)|submit\s+(?:your\s+|a\s+)?(?:business|listing|site|company)|"
+                         r"free\s+listing|get\s+listed|register\s+(?:your\s+)?business|claim\s+(?:your\s+)?(?:business|listing)|create\s+(?:a\s+)?(?:free\s+)?listing|add\s+listing", re.I)
+SUBMIT_PATH = re.compile(r"add[-_]?(?:your[-_]?)?(?:business|listing)|list[-_]?your[-_]?business|submit|free[-_]?listing|get[-_]?listed|register|signup|sign[-_]?up|claim", re.I)
+FREE_SIGNAL = re.compile(r"\bfree\b[^.]{0,60}\b(?:listing|business|directory|profile|sign\s*up|registration|account)|\b(?:listing|business|directory|profile)s?\b[^.]{0,40}\bfor\s+free\b|\bit'?s\s+free\b|\b100%\s+free\b|\bno\s+cost\b", re.I)
+PAID_ONLY = re.compile(r"\bpaid\s+listings?\s+only\b|\bno\s+free\s+listings?\b|\blisting\s+fee\b|\bsubscription\s+required\b", re.I)
+DIRECTORY_SIGNAL = re.compile(r"business\s+directory|local\s+businesses|find\s+(?:a\s+)?(?:local\s+)?business|business\s+listings?|yellow\s*pages|search\s+businesses|browse\s+categories", re.I)
+COUNTRY_TLDS = {"AU": ".au", "NZ": ".nz", "GB": ".uk", "CA": ".ca", "US": ".us", "IE": ".ie", "PH": ".ph", "SG": ".sg", "IN": ".in", "ZA": ".za"}
+
+
+# ---- Reading the workbook ---------------------------------------------------------------------------------------
+def _site_key(url: str) -> str:
+    """Comparable directory identity: registrable domain without www / country subdomain (au.showmelocal.com -> showmelocal.com)."""
+    host = lbd.normalize_domain(str(url or "").strip())
+    host = re.sub(r"^(?:au|en|uk|nz|ca|us|www\d?|m|business|directory)\.", "", host)
+    return host
+
+
+def read_workbook(data: bytes) -> dict:
+    """Existing citation sites and the client's business details from the Local Citations sheet."""
+    import openpyxl
+    book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    sheet_name = next((name for name in book.sheetnames if "citation" in name.lower()), None)
+    if not sheet_name: raise ValueError("This workbook has no 'Local Citations' sheet.")
+    rows = list(book[sheet_name].iter_rows(values_only=True))
+    if not rows: raise ValueError(f"The '{sheet_name}' sheet is empty.")
+    header = [str(v or "").strip().lower() for v in rows[0]]
+    if len(header) < 2 or "submission" not in header[1]:
+        raise ValueError(f"'{sheet_name}' does not look like a Local Citations sheet (expected 'Submission Site' in column B).")
+    index = {key: ord(col) - 65 for key, col in COLUMNS.items()}
+    existing, values = [], {field: Counter() for field in CLIENT_FIELDS}
+    for row in rows[1:]:
+        cells = list(row) + [None] * (20 - len(row))
+        site = str(cells[index["site"]] or "").strip()
+        if not site: continue
+        existing.append(site)
+        for field in CLIENT_FIELDS:
+            value = cells[index[field]]
+            if value not in (None, ""): values[field][str(value).strip()] += 1
+    client = {field: (counter.most_common(1)[0][0] if counter else "") for field, counter in values.items()}
+    town, state = _town_from_address(client.get("address", ""))
+    return {"sheet": sheet_name, "existing": existing, "existing_keys": sorted({_site_key(s) for s in existing}), "client": client,
+            "town": town, "state": state}
+
+
+def _town_from_address(address: str) -> tuple[str, str]:
+    """'337 Toorak Road, South Yarra Victoria 3141' -> ('South Yarra', 'Victoria')."""
+    match = re.search(r",\s*([A-Za-z .'-]+?)\s*,?\s+(Victoria|VIC|New South Wales|NSW|Queensland|QLD|South Australia|SA|Western Australia|WA|Tasmania|TAS|Northern Territory|NT|ACT|[A-Z]{2})\b", address or "")
+    return (match.group(1).strip(), match.group(2)) if match else ("", "")
+
+
+# ---- Discovering directories ------------------------------------------------------------------------------------
+def _queries(category: str, city: str, state: str, country: str, competitors: list[str]) -> list[tuple[str, str]]:
+    base = [f"free business directory {country}", f"add your business free listing {country}", f"free local business listing {city} {state}".strip(),
+            f"{category} directory {country}", f"{category} business listing {city}".strip(), f"submit business free directory {country}",
+            f"{country} business directory add listing", f"local business directory {state or city} {country}".strip(),
+            f"{category} directory {city} free listing".strip(), f"list your business free {country}"]
+    found = [(q, "search") for q in dict.fromkeys(q for q in base if q.strip())]
+    for name in competitors: found.insert(0, (f'"{name}" {city or country}'.strip(), f"competitor: {name}"))   # citation gap first
+    return found
+
+
+def _check_directory(url: str, country: str, cc: str | None) -> dict | None:
+    """Verify a candidate: live, accepts business submissions, shows free signals. None if not a directory."""
+    parts = urlparse(url if "://" in url else "https://" + url)
+    home = f"{parts.scheme or 'https'}://{parts.netloc}/"
+    html = lbd._fetch_html(home, timeout=6)
+    if not html: return None
+    text = lbd._visible_text(html)
+    links = re.findall(r'<a[^>]+href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', html, re.I | re.S)
+    submit = ""
+    for href, label in links:
+        label_text = re.sub(r"<[^>]+>", " ", label)
+        if SUBMIT_LINK.search(label_text) or SUBMIT_PATH.search(urlparse(urljoin(home, href)).path):
+            target = urljoin(home, href.strip())
+            t_host, h_host = lbd.normalize_domain(target), lbd.normalize_domain(home)
+            if target.startswith("http") and (t_host == h_host or t_host.endswith("." + h_host) or h_host.endswith("." + t_host)):
+                submit = target; break
+    looks_like_directory = bool(submit) or bool(DIRECTORY_SIGNAL.search(text))
+    if not looks_like_directory: return None
+    submit_text = lbd._visible_text(lbd._fetch_html(submit, timeout=6)) if submit else ""
+    evidence = text + " " + submit_text
+    free = "No" if PAID_ONLY.search(evidence) else ("Yes" if FREE_SIGNAL.search(evidence) else "Unclear")
+    title = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+    host = lbd.normalize_domain(home)
+    tld = COUNTRY_TLDS.get(cc or "", "")
+    if tld and (host.endswith(tld) or f".{tld.strip('.')}." in host): fit = country
+    elif country and re.search(rf"\b{re.escape(country)}\b", text, re.I): fit = f"Lists {country} businesses"
+    elif re.search(r"\.(?:com|net|org|biz|info|online|co)$", host): fit = "International"
+    else: fit = "Other country"
+    return {"site": home, "domain": host, "title": lbd._clean_name(title.group(1))[:90] if title else host, "submission_url": submit or home,
+            "free": free, "country_fit": fit, "has_submit": bool(submit)}
+
+
+def discover_directories(info: dict, category: str, city: str, state: str, country: str, competitors: list[str], api_key: str,
+                         provider: str = "Tavily", target: int = 20, progress=None, cancelled=None) -> tuple[list[dict], list[str]]:
+    from concurrent.futures import ThreadPoolExecutor
+    cc = lbd.country_code(country)
+    known = set(info.get("existing_keys", [])) | {_site_key(info.get("client", {}).get("website", ""))}
+    competitor_names = [c.split("|")[0].strip() for c in competitors if c.split("|")[0].strip()]
+    competitor_sites = {_site_key(c.split("|")[1]) for c in competitors if "|" in c and c.split("|")[1].strip()}
+    search = lbd.brave_search if provider.lower() == "brave" else lbd.tavily_search
+    candidates: dict[str, dict] = {}; errors: list[str] = []; checked: set[str] = set(); results: list[dict] = []
+    def run(query):
+        try:
+            try: return search(api_key, query, country, 20, "basic", exclude_directories=False)
+            except TypeError: return search(api_key, query, country, 20)
+        except Exception as exc:
+            errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); return []
+    queries = _queries(category, city, state, country, competitor_names)
+    with ThreadPoolExecutor(max_workers=4) as search_pool, ThreadPoolExecutor(max_workers=10) as check_pool:
+        for start in range(0, len(queries), 4):
+            if cancelled and cancelled(): break
+            batch = queries[start:start + 4]
+            if progress: progress(f"Searching for directories ({start + len(batch)}/{len(queries)} searches)", len(results))
+            for (query, source), found in zip(batch, search_pool.map(lambda q: run(q[0]), batch)):
+                for item in found:
+                    key = _site_key(item.get("url", ""))
+                    if not key or key in known or key in competitor_sites or key in NOT_DIRECTORIES or any(key.endswith("." + d) for d in NOT_DIRECTORIES): continue
+                    entry = candidates.setdefault(key, {"url": item.get("url", ""), "sources": set()})
+                    entry["sources"].add(source)
+            todo = [k for k in candidates if k not in checked]; checked.update(todo)
+            if progress: progress(f"Checking {len(todo)} possible director{'y' if len(todo) == 1 else 'ies'}", len(results))
+            for key, verdict in zip(todo, check_pool.map(lambda k: _check_directory(candidates[k]["url"], country, cc), todo)):
+                if not verdict: continue
+                sources = candidates[key]["sources"]
+                verdict["found_via"] = ", ".join(sorted(sources))
+                verdict["competitors"] = sum(1 for s in sources if s.startswith("competitor"))
+                results.append(verdict)
+            if len([r for r in results if r["free"] != "No"]) >= target: break
+    rank = lambda r: (r["free"] == "No", -r["competitors"], not r["has_submit"], r["free"] != "Yes", r["country_fit"] not in (country, f"Lists {country} businesses"))
+    results.sort(key=rank)
+    if progress: progress(f"Found {len(results)} new director{'y' if len(results) == 1 else 'ies'}", len(results))
+    return results[: max(target, 1) * 2], errors
+
+
+# ---- Writing approved directories back into the workbook --------------------------------------------------------
+def _sheet_path(z: zipfile.ZipFile, sheet_name: str) -> str:
+    workbook = z.read("xl/workbook.xml").decode("utf-8")
+    rid = None
+    for tag in re.findall(r"<(?:\w+:)?sheet\b[^>]*>", workbook):
+        name = re.search(r'\bname="([^"]*)"', tag)
+        if name and re.sub("&amp;", "&", name.group(1)) == sheet_name: rid = re.search(r'\br:id="([^"]+)"', tag).group(1)
+    if not rid: raise ValueError(f"Sheet '{sheet_name}' not found in the workbook.")
+    rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8")
+    for tag in re.findall(r"<Relationship\b[^>]*>", rels):
+        if f'Id="{rid}"' in tag:
+            target = re.search(r'Target="([^"]+)"', tag).group(1)
+            return target.lstrip("/") if target.startswith("/") else "xl/" + target
+    raise ValueError("Could not locate the sheet inside the workbook.")
+
+
+def add_directories(data: bytes, info: dict, chosen: list[dict], month_label: str | None = None) -> bytes:
+    """Return a copy of the workbook with `chosen` appended to the Local Citations sheet.
+
+    Only that sheet's XML changes (new <row>s with inline strings, styled like the last existing row);
+    every other part of the file - images, drawings, comments, tables, other sheets - is copied unchanged."""
+    if not chosen: raise ValueError("No directories selected.")
+    source = zipfile.ZipFile(io.BytesIO(data))
+    path = _sheet_path(source, info["sheet"])
+    xml = source.read(path).decode("utf-8")
+    prefix = re.match(r"<\?xml[^>]*\?>\s*<(\w+:)?worksheet", xml); p = (prefix.group(1) or "") if prefix else ""
+    rows = list(re.finditer(rf"<{p}row\b[^>]*\br=\"(\d+)\"[^>]*?(?:/>|>.*?</{p}row>)", xml, re.S))
+    last_row = max((int(m.group(1)) for m in rows), default=1)
+    # style of each column, taken from the last row that has a submission site
+    styles: dict[str, str] = {}
+    for match in reversed(rows):
+        cells = re.findall(rf'<{p}c\b[^>]*\br="([A-Z]+)\d+"[^>]*?\bs="(\d+)"', match.group(0))
+        if any(col == "B" for col, _ in cells) and int(match.group(1)) > 1:
+            styles = dict(cells); break
+    client = info["client"]; label = month_label or f"Month of {date.today():%B}"
+    def cell(col: str, row: int, value) -> str:
+        style = f' s="{styles[col]}"' if col in styles else ""
+        if value in (None, ""): return f'<{p}c r="{col}{row}"{style}/>' if style else ""
+        return f'<{p}c r="{col}{row}"{style} t="inlineStr"><{p}is><{p}t xml:space="preserve">{escape(str(value))}</{p}t></{p}is></{p}c>'
+    new_rows = []; row = last_row + 2   # one blank row between month groups, like the existing sheet
+    for i, item in enumerate(chosen):
+        values = {"A": label if i == 0 else "", "B": item["site"], "C": "", "D": "", "E": "Local Citation",
+                  "F": client.get("website", ""), "G": client.get("name", ""), "H": client.get("description", ""), "I": client.get("category", ""),
+                  "J": client.get("phone", ""), "K": client.get("address", ""), "L": client.get("email", ""), "M": "", "N": "", "O": "",
+                  "P": f"To submit - {item.get('submission_url') or item['site']}"}
+        cells = "".join(cell(col, row, values[col]) for col in sorted(values))
+        new_rows.append(f'<{p}row r="{row}">{cells}</{p}row>'); row += 1
+    if f"</{p}sheetData>" in xml: xml = xml.replace(f"</{p}sheetData>", "".join(new_rows) + f"</{p}sheetData>", 1)
+    else: xml = re.sub(rf"<{p}sheetData\s*/>", f"<{p}sheetData>{''.join(new_rows)}</{p}sheetData>", xml, count=1)
+    def widen(match):
+        start, end = (match.group(1).split(":") + [match.group(1)])[:2]
+        end_col = re.match(r"[A-Z]+", end).group(0) if re.match(r"[A-Z]+", end) else "P"
+        return f'<{p}dimension ref="{start}:{max(end_col, "P", key=lambda c: (len(c), c))}{row - 1}"'
+    xml = re.sub(rf'<{p}dimension ref="([^"]+)"', widen, xml, count=1)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as target:
+        for item in source.infolist():
+            payload = xml.encode("utf-8") if item.filename == path else source.read(item.filename)
+            target.writestr(item, payload, compress_type=item.compress_type)
+    return out.getvalue()

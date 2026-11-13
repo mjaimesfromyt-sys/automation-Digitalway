@@ -14,9 +14,10 @@ from types import SimpleNamespace
 from tavily import TavilyClient
 
 
-def tavily_search(api_key: str, query: str, country: str, max_results: int = 10, depth: str = "advanced") -> list[dict[str, str]]:
+def tavily_search(api_key: str, query: str, country: str, max_results: int = 10, depth: str = "advanced", exclude_directories: bool = True) -> list[dict[str, str]]:
     client = TavilyClient(api_key=api_key)
-    try: response = client.search(query=query, search_depth=depth, max_results=max_results, exclude_domains=sorted(AGGREGATOR_DOMAINS)[:100])
+    extra = {"exclude_domains": sorted(AGGREGATOR_DOMAINS)[:100]} if exclude_directories else {}
+    try: response = client.search(query=query, search_depth=depth, max_results=max_results, **extra)
     except TypeError: response = client.search(query=query, search_depth=depth, max_results=max_results)
     return [{"title": item.get("title", ""), "url": item.get("url", ""), "snippet": item.get("content", "")} for item in response.get("results", [])]
 
