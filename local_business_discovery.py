@@ -63,10 +63,20 @@ AGGREGATOR_DOMAINS = {
     "businesslist.com.au", "auspages.com.au", "pureprofile.com", "yably.com.au", "fyple.com.au", "brownbook.com", "freeindex.co.uk",
     "bni.com.au", "bnims.com.au", "bni.com", "eventbrite.com", "eventbrite.com.au", "meetup.com", "trustpilot.com", "au.trustpilot.com",
     "f6s.com", "sitejabber.com", "glassdoor.com.au", "ziprecruiter.com", "craft.co", "pitchbook.com", "dataforseo.com", "similarweb.com",
+    # jobs
+    "seek.com", "talent.com", "smartrecruiters.com", "careerone.com.au", "adzuna.com.au", "jooble.org", "jobted.com.au", "workforceaustralia.gov.au",
+    "lever.co", "greenhouse.io", "workable.com", "employmenthero.com", "applytojob.com", "linkedin.cn",
+    # maps / places / review & booking platforms
+    "mapcarta.com", "wanderlog.com", "foursquare.com", "waze.com", "here.com", "apple.com", "local.com.au", "dlook.com.au", "wordofmouth.com.au",
+    "fresha.com", "booksy.com", "vagaro.com", "treatwell.com.au", "treatwell.co.uk", "mindbodyonline.com", "mindbody.io", "timely.com.au", "gettimely.com",
+    "bookwell.com.au", "setmore.com", "simplybook.me", "styleseat.com", "schedulicity.com", "healthengine.com.au", "hotdoc.com.au", "halaxy.com",
+    "cliniko.com", "nookal.com", "whatclinic.com", "ratemds.com", "healthshare.com.au", "healthdirect.gov.au", "naturaltherapypages.com.au",
+    "therapytribe.com", "psychologytoday.com", "findahealthcareprofessional.com.au", "massagefinder.com.au", "bookme.com.au", "groupon.com.au",
+    "scoopon.com.au", "realestate.com.au", "domain.com.au", "businessesforsale.com.au", "linktr.ee", "beacons.ai", "carrd.co",
 }
 NON_BUSINESS_TLDS = (".org", ".org.au", ".gov", ".gov.au", ".edu", ".edu.au", ".asn.au", ".id.au", ".org.nz", ".govt.nz", ".org.uk", ".gov.uk")
 LISTING_PATH = re.compile(r"/(?:biz|listing|listings|company-profile|companies|profile|profiles|directory|place|places|members?|business-directory|local|find|search|categories|category|tag|tags|location|locations)/[^/]+", re.I)
-LISTING_HOST = re.compile(r"^(?:members|directory|listings?|find|search|local|business|companies)\.", re.I)
+LISTING_HOST = re.compile(r"^(?:members|directory|listings?|find|search|local|business|companies|jobs?|careers?|apply|hiring|book|booking|bookings|au|en-au|uk|nz|us)\.", re.I)
 NON_BUSINESS_TITLE = re.compile(r"\b(?:chapter|networking|chamber of commerce|association|council|tourism|visit\s+[A-Z]\w+|business directory|jobs? in|careers? at|vacanc(?:y|ies)|wikipedia|government|university|tafe|school of|course|courses|training program)\b")
 LISTING_PAGE_PHRASES = ("claim this business", "claim this listing", "claim your listing", "is this your business", "own this business", "add your business", "list your business", "add a business", "write a review", "businesses near", "similar businesses", "nearby businesses", "people also viewed", "report incorrect", "suggest an edit", "improve this listing", "company profile", "business profile")
 LISTICLE_PATTERN = re.compile(
@@ -92,8 +102,13 @@ def _looks_like_listing_page(html: str) -> bool:
     return sum(phrase in text for phrase in LISTING_PAGE_PHRASES) >= 2
 
 
+NAME_KEY_STOPWORDS = {"pty", "ltd", "limited", "inc", "llc", "co", "the", "au", "australia", "and"}
+
+
 def _name_key(name: str) -> str:
-    return re.sub(r"(?:pty|ltd|limited|inc|llc|co|the|au|australia)", "", re.sub(r"[^a-z0-9]", "", (name or "").lower()))[:40]
+    """Comparable form of a business name: 'The Coastal Co. Pty Ltd' -> 'coastal'."""
+    words = [w for w in re.findall(r"[a-z0-9]+", (name or "").lower().replace("&", " and ")) if w not in NAME_KEY_STOPWORDS]
+    return "".join(words)[:40]
 
 
 def _domain_matches_name(name: str, url: str) -> bool:
@@ -110,6 +125,13 @@ def _query_variations(category: str, town: str, state: str, country: str, mode: 
     for suburb in suburbs:
         queries += [f"{category} {suburb} {state}", f"{category} company {suburb} {state}"]
     return list(dict.fromkeys(queries))
+
+
+def _suburbs_within(known, town, state, country, radius_km, limit):
+    """Nearby suburb names within radius_km: from the browser-supplied list when given, else OpenStreetMap."""
+    if known is not None:
+        return [name for name, km in known if km <= radius_km and name.lower() != town.lower()][:limit]
+    return nearby_suburbs(town, state, country, radius_km, limit=limit)
 
 
 def nearby_suburbs(town: str, state: str, country: str, radius_km: int, limit: int = 15) -> list[str]:
@@ -353,7 +375,7 @@ def extract_contacts(html: str, country: str = "", website: str = "") -> dict[st
             if not re.search(r"\b(?:abn|acn|licen[cs]e|lic\.?|reg\.?|no\.)\s*[:#]?\s*$", context): phones.append(match.raw_string)
     except Exception:
         pass
-    emails += re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}", text)
+    emails += re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}", re.sub(r"\\?u00[0-9a-fA-F]{2}", " ", text))
     addresses += [re.sub(r"\s+", " ", a) for a in AU_ADDRESS.findall(text)]
     # clean up, keep first valid of each
     phone = next((f for f in (_format_phone(p, region) for p in phones) if f), "")
@@ -570,7 +592,49 @@ def _site_matches_category(html: str, category: str) -> bool:
     return sum(len(re.findall(rf"\b{re.escape(word)}", text)) for word in _category_words(category)) >= 2
 
 
-def make_lead(result,category,town,state,country,query,ranking="Not available from this search provider"):
+SERVICE_WORDS = {"remedial", "deep", "tissue", "sports", "relaxation", "pregnancy", "therapeutic", "swedish", "hot", "stone", "dry", "needling", "cupping",
+    "treatment", "treatments", "therapy", "therapies", "clinic", "centre", "center", "studio", "services", "service", "repairs", "installation",
+    "emergency", "residential", "commercial", "maintenance", "pricing", "prices", "booking", "book", "online", "appointment", "appointments", "gallery"}
+
+
+def _profile_on_other_site(title: str, url: str, html: str = "", category: str = "", town: str = "", state: str = "", country: str = "") -> bool:
+    """A page about one business on someone else's site, e.g. 'Serenity Spa | Fresha' on fresha.com/a/serenity-spa.
+
+    Fires for a deep page whose title leads with a distinctive business name that is neither the domain nor the
+    name the site declares, when that name is in the URL or the title ends with the site's own brand."""
+    path = urlparse(url if "://" in url else "https://" + url).path.lower()
+    if not path.strip("/"): return False   # a homepage is the business's own site
+    parts = [_clean_name(p) for p in re.split(r"\s+[|–—-]\s+|\s*[|–—]\s*", title or "")]
+    named = [p for p in parts if p and not _is_generic_name(p, category, town, state, country)]
+    if not named: return False
+    first = named[0]
+    if _domain_matches_name(first, url): return False
+    if _name_key(first) in {_name_key(n) for n in _site_name(html, declared_only=True) + [_copyright_holder(html)] if n}: return False
+    filler = set(GENERIC_NAME_WORDS) | SERVICE_WORDS | _category_words(category) | set(re.findall(r"[a-z0-9]+", f"{category} {town} {state} {country}".lower()))
+    tokens = [w for w in re.findall(r"[a-z0-9]+", first.lower().replace("'s", "")) if len(w) > 2]
+    if not [w for w in tokens if w not in filler]: return False   # a service name, not a business name
+    in_url = sum(w in path for w in tokens) >= min(2, len(tokens))
+    platform_suffix = any(p and p != first and _domain_matches_name(p, url) for p in parts)
+    return in_url or platform_suffix
+
+
+def _mentions_place(html: str, places: list[str]) -> bool:
+    text = re.sub(r"\s+", " ", _visible_text(html)).lower() if html else ""
+    return any(place and re.search(rf"\b{re.escape(place.lower())}\b", text) for place in places)
+
+
+def _many_businesses_on_page(html: str, country: str) -> bool:
+    """Directories show many different phone numbers on one page."""
+    if not html: return False
+    try:
+        import phonenumbers
+        numbers = {m.number.national_number for m in phonenumbers.PhoneNumberMatcher(_visible_text(html), _region(country) or "AU", leniency=phonenumbers.Leniency.VALID)}
+        return len(numbers) >= 5
+    except Exception:
+        return False
+
+
+def make_lead(result,category,town,state,country,query,ranking="Not available from this search provider",search_town=None,nearby=None):
     text=' '.join((result.get('title',''),result.get('snippet',''))); name=_business_name(result.get('title',''),result.get('url','')); phone=_phone(text); email=_email(text); website=result.get('url','') or 'None found'; rating=_rating(text); reviews=_reviews(text); issues=[]
     if reviews==0: issues.append('zero visible reviews')
     elif reviews<10: issues.append('low review count')
@@ -589,12 +653,20 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
     found_url=result.get('url','')
     found_html=page_html if not found_url or found_url.rstrip('/')==website.rstrip('/') else _fetch_html(found_url)
     if not place and (_looks_like_listing_page(found_html) or _looks_like_listing_page(page_html)): return None
+    if not place and website!='None found':
+        if _profile_on_other_site(result.get('title',''),result.get('url',''),found_html,category,town,state,country): return None
+        if _many_businesses_on_page(found_html,country): return None
     if place and not _relevant_business(SimpleNamespace(business_name=place['name']),category,result.get('snippet','')) and not _site_matches_category(page_html,category): return None
     contacts=find_contacts(website,page_html,country) if website!='None found' else {}
     region=_region(country)
     if contacts.get('phone'): phone=contacts['phone']
-    elif phone!='Not found': phone=_format_phone(phone,region) or phone
+    elif phone!='Not found': phone=_format_phone(phone,region) or 'Not found'
     email=contacts.get('email') or email; address=contacts.get('address') or 'Not found'
+    if not place and website!='None found':
+        places=[town, search_town or town] + list(nearby or [])
+        site_text=found_html+page_html+contacts.get('_html','')
+        evidence=site_text+' '+address if site_text.strip() else f"{result.get('title','')} {result.get('snippet','')} {address}"   # site unreachable: use the search result
+        if not _mentions_place(evidence, places): return None   # not a local business
     if place:
         phone=_format_phone(place.get('phone',''),region) or place.get('phone') or phone; address=place.get('address') or address
         if place.get('email') and email=='Not found': email=place['email']
@@ -609,7 +681,7 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
 EXTRA_TERMS = ["consultant", "specialist", "firm", "studio", "experts", "contractor", "contact us", "about us", "reviews", "small business"]
 
 
-def _expansion_stages(category, town, state, country, mode, radius_km, suburbs):
+def _expansion_stages(category, town, state, country, mode, radius_km, suburbs, known=None):
     """Ever-wider groups of (label, location, queries). Later stages are only used when earlier ones run dry."""
     yield "town", town, _query_variations(category, town, state, country, mode, radius_km, [])
     for suburb in suburbs:
@@ -617,19 +689,19 @@ def _expansion_stages(category, town, state, country, mode, radius_km, suburbs):
     yield "more wording", town, [f"{category} {term} {town} {state}" for term in EXTRA_TERMS]
     seen = {s.lower() for s in suburbs} | {town.lower()}
     for radius in dict.fromkeys([radius_km, min(100, radius_km * 2), min(100, radius_km * 4), 100]):
-        for suburb in nearby_suburbs(town, state, country, radius, limit=25):
+        for suburb in _suburbs_within(known, town, state, country, radius, 25):
             if suburb.lower() in seen: continue
             seen.add(suburb.lower())
             yield f"suburb {suburb} (within {radius} km)", suburb, [f"{category} {suburb} {state}", f"{category} services {suburb} {state}"]
     yield "state-wide", town, [f"{category} {state} {country}", f"{category} company {state}", f"{category} services {state} {country}", f"local {category} {state}", f"{category} agency {state}", f"{category} business {state} {country}"]
 
 
-def _places_stages(category, town, state, country, radius_km, suburbs):
+def _places_stages(category, town, state, country, radius_km, suburbs, known=None):
     """(label, location, search radius km, query) for Google Places, widening only when needed."""
     yield "town", town, radius_km, f"{category} in {town}, {state}, {country}"
     yield "town", town, radius_km, f"{category} near {town}, {state}"
     seen = {town.lower()}
-    for suburb in list(suburbs) + nearby_suburbs(town, state, country, radius_km, limit=15):
+    for suburb in list(suburbs) + _suburbs_within(known, town, state, country, radius_km, 15):
         if suburb.lower() in seen: continue
         seen.add(suburb.lower())
         yield f"suburb {suburb}", suburb, radius_km, f"{category} in {suburb}, {state}, {country}"
@@ -637,7 +709,7 @@ def _places_stages(category, town, state, country, radius_km, suburbs):
         if radius > radius_km: yield f"within {radius} km", town, radius, f"{category} near {town}, {state}, {country}"
 
 
-def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None,places_key=None,use_osm=True,osm_data=None,osm_center=None):
+def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None,places_key=None,use_osm=True,osm_data=None,osm_center=None,known_suburbs=None):
     """Keep searching ever-wider areas until `target` leads are found, or a safety limit is hit.
 
     provider 'Google Places' searches Google Business Profiles first (verified businesses, real ratings,
@@ -652,11 +724,12 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
     max_queries=max_queries or min(150, max(40, target*4)); time_budget_s=time_budget_s or 20*60
     started=time.time(); leads=[]; errors=[]; seen=set(); rejected=0; out_of_area=0; queries_run=0; used_queries=set(); areas=[]
     stop=SimpleNamespace(reason='')
+    local_places=list(suburbs or [])+[name for name,_ in (known_suburbs or [])]   # places that count as 'local'
     def report(message):
         if progress: progress(message,len(leads),{'candidates':len(leads)+rejected,'rejected':rejected,'out_of_area':out_of_area,'queries':queries_run,'areas':len(areas)})
     def build(item):
         result, query, location, ranking = item
-        try: return make_lead(result,category,location,state,country,query,ranking)
+        try: return make_lead(result,category,location,state,country,query,ranking,search_town=town,nearby=local_places)
         except Exception as exc: errors.append(f"Could not process {result.get('url','')}: {type(exc).__name__}: {exc}"); return None
     def can_continue():
         if len(leads)>=target or stop.reason: return False
@@ -707,7 +780,7 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
         if use_places:
             center=center or geocode(town,state,country)
             if not center: errors.append(f'Could not locate {town}, {state} on the map; Google results are not distance-checked')
-            for label, location, radius, query in _places_stages(category,town,state,country,radius_km,suburbs or []):
+            for label, location, radius, query in _places_stages(category,town,state,country,radius_km,suburbs or [],known_suburbs):
                 if not can_continue(): break
                 if query.lower() in used_queries: continue
                 used_queries.add(query.lower())
@@ -733,7 +806,7 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
         # 2) Web search (main source for Tavily/Brave, fallback for Google Places)
         if (api_key or '').strip() and can_continue():
             if use_places: errors.append(f'Google Maps had {len(leads)} matching businesses; continuing with web search')
-            for label, location, stage_queries in _expansion_stages(category,town,state,country,mode,radius_km,suburbs or []):
+            for label, location, stage_queries in _expansion_stages(category,town,state,country,mode,radius_km,suburbs or [],known_suburbs):
                 if not can_continue(): break
                 areas.append(label)
                 for query in stage_queries:
