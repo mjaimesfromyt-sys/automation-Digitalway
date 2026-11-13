@@ -43,6 +43,11 @@ class AgentRegistration(BaseModel):
     version: str = Field(default="0.1.0", max_length=40)
 
 
+class NearbyPlace(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    km: float = Field(ge=0, le=500)
+
+
 class OnlineBusinessSearch(BaseModel):
     category: str = Field(min_length=1, max_length=200)
     town: str = Field(min_length=1, max_length=120)
@@ -55,6 +60,7 @@ class OnlineBusinessSearch(BaseModel):
     expand_suburbs: bool = False
     osm_center: list[float] | None = Field(default=None, min_length=2, max_length=2)
     osm_elements: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
+    nearby: list[NearbyPlace] | None = Field(default=None, max_length=300)
 
 
 class JobCreate(BaseModel):
@@ -105,7 +111,8 @@ def osm_query(category: str, lat: float, lon: float, radius_km: float = 10) -> d
     """Overpass query for the browser to run (public Overpass servers throttle shared cloud IPs)."""
     from local_business_discovery import OVERPASS_SERVERS, _osm_query
     radius = min(50.0, max(1.0, radius_km) * 4)
-    return {"query": _osm_query(category, (lat, lon), radius), "radius_km": radius, "servers": list(OVERPASS_SERVERS)}
+    suburbs = f'[out:json][timeout:20];node(around:{int(radius * 1000)},{lat},{lon})[place~"^(suburb|town|village|city|neighbourhood|hamlet)$"][name];out;'
+    return {"query": _osm_query(category, (lat, lon), radius), "suburbs_query": suburbs, "radius_km": radius, "servers": list(OVERPASS_SERVERS)}
 
 
 @app.get("/api/providers", include_in_schema=False)
@@ -135,12 +142,16 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
             if metrics:
                 job["metrics"] = metrics; job["diagnostics"].update(metrics)
         suburbs: list[str] = []
+        known = sorted(((p.name, p.km) for p in item.nearby), key=lambda x: x[1]) if item.nearby else None
         if item.expand_suburbs and item.mode != "quick":
-            from local_business_discovery import nearby_suburbs
-            job.update(message="Finding nearby suburbs")
-            suburbs = nearby_suburbs(item.town, item.state, item.country, item.radius_km, limit=15 if item.mode == "deep" else 5)
+            limit = 15 if item.mode == "deep" else 5
+            if known is not None: suburbs = [n for n, km in known if km <= item.radius_km][:limit]
+            elif _OSM_STATUS[0]:
+                from local_business_discovery import nearby_suburbs
+                job.update(message="Finding nearby suburbs")
+                suburbs = nearby_suburbs(item.town, item.state, item.country, item.radius_km, limit=limit)
             job["diagnostics"]["suburbs"] = suburbs
-        leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs, places_key=os.getenv("GOOGLE_PLACES_API_KEY", ""), use_osm=_OSM_STATUS[0], osm_data={"elements": item.osm_elements} if item.osm_elements is not None else None, osm_center=item.osm_center)
+        leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs, places_key=os.getenv("GOOGLE_PLACES_API_KEY", ""), use_osm=_OSM_STATUS[0], osm_data={"elements": item.osm_elements} if item.osm_elements is not None else None, osm_center=item.osm_center, known_suburbs=known)
         job["diagnostics"]["qualified"] = len(leads)
         message = f"Found all {len(leads)} local business leads" if len(leads) >= item.target else f"Found {len(leads)} of {item.target} leads. {errors[-1].split(':')[0] if errors else 'No more matching businesses were found'}."
         job.update(status="completed", message=message, current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
