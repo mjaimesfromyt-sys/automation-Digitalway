@@ -47,7 +47,7 @@ class OnlineBusinessSearch(BaseModel):
     town: str = Field(min_length=1, max_length=120)
     state: str = Field(min_length=1, max_length=80)
     country: str = Field(min_length=1, max_length=80)
-    provider: str = Field(default="Tavily", pattern=r"^(Tavily|Brave)$")
+    provider: str = Field(default="Tavily", pattern=r"^(Google Places|Tavily|Brave)$")
     target: int = Field(default=25, ge=1, le=200)
     mode: str = Field(default="standard", pattern=r"^(quick|standard|deep)$")
     radius_km: int = Field(default=10, ge=5, le=50)
@@ -94,6 +94,12 @@ def asset(name: str) -> Any:
     return Response((ROOT / "assets" / name).read_bytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
+@app.get("/api/providers", include_in_schema=False)
+def providers() -> dict[str, bool]:
+    """Which search providers are configured (never returns the keys themselves)."""
+    return {"google_places": bool(os.getenv("GOOGLE_PLACES_API_KEY")), "web_search": bool(os.getenv("SEARCH_API_KEY"))}
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "cloud-api"}
@@ -115,7 +121,7 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
             job.update(message="Finding nearby suburbs")
             suburbs = nearby_suburbs(item.town, item.state, item.country, item.radius_km, limit=15 if item.mode == "deep" else 5)
             job["diagnostics"]["suburbs"] = suburbs
-        leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs)
+        leads, errors = discover_local_businesses(item.category, item.town, item.state, item.country, os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, mode=item.mode, radius_km=item.radius_km, suburbs=suburbs, places_key=os.getenv("GOOGLE_PLACES_API_KEY", ""))
         job["diagnostics"]["qualified"] = len(leads)
         message = f"Found all {len(leads)} local business leads" if len(leads) >= item.target else f"Found {len(leads)} of {item.target} leads. {errors[-1].split(':')[0] if errors else 'No more matching businesses were found'}."
         job.update(status="completed", message=message, current=len(leads), results=[dict(zip(LEAD_COLUMNS, lead.row(index))) for index, lead in enumerate(leads, 1)], errors=errors)
@@ -126,7 +132,9 @@ def run_online_business_search(job_id: str, item: OnlineBusinessSearch) -> None:
 
 @app.post("/api/online/local-businesses", dependencies=[Depends(require_token)])
 def online_businesses(item: OnlineBusinessSearch) -> dict[str, Any]:
-    if not os.getenv("SEARCH_API_KEY"):
+    if item.provider == "Google Places" and not os.getenv("GOOGLE_PLACES_API_KEY"):
+        raise HTTPException(503, "GOOGLE_PLACES_API_KEY is not configured on Render")
+    if item.provider != "Google Places" and not os.getenv("SEARCH_API_KEY"):
         raise HTTPException(503, "SEARCH_API_KEY is not configured on Render")
     job_id = f"job-{secrets.token_urlsafe(12)}"
     JOBS[job_id] = {"id": job_id, "kind": "local_businesses", "status": "queued", "message": "Queued", "current": 0, "total": item.target, "events": []}

@@ -9,6 +9,7 @@ from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
+from types import SimpleNamespace
 from tavily import TavilyClient
 
 
@@ -422,25 +423,105 @@ def find_contacts(website: str, first_html: str, country: str) -> dict[str, str]
     return found
 
 
+_GEOCODE_CACHE: dict[str, tuple[float, float] | None] = {}
+
+
+def geocode(town: str, state: str, country: str) -> tuple[float, float] | None:
+    """Town centre (lat, lon) from OpenStreetMap; None if unknown."""
+    key = f"{town}|{state}|{country}".lower()
+    if key not in _GEOCODE_CACHE:
+        try:
+            url = "https://nominatim.openstreetmap.org/search?" + urlencode({"q": f"{town}, {state}, {country}", "format": "json", "limit": 1})
+            with urlopen(Request(url, headers={"User-Agent": "LocalCitationAutomation/1.0"}), timeout=10) as response:
+                found = json.loads(response.read().decode("utf-8"))
+            _GEOCODE_CACHE[key] = (float(found[0]["lat"]), float(found[0]["lon"])) if found else None
+        except Exception:
+            return None
+    return _GEOCODE_CACHE[key]
+
+
+def distance_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    import math
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 6371 * 2 * math.asin(math.sqrt(h))
+
+
+PLACES_FIELDS = ",".join("places." + field for field in ("id", "displayName", "formattedAddress", "location", "types", "primaryType", "primaryTypeDisplayName",
+    "nationalPhoneNumber", "internationalPhoneNumber", "websiteUri", "rating", "userRatingCount", "businessStatus", "googleMapsUri")) + ",nextPageToken"
+
+
+def places_search(api_key: str, query: str, center: tuple[float, float] | None = None, radius_km: float | None = None, page_token: str | None = None) -> tuple[list[dict], str | None]:
+    """Google Places API (New) Text Search. Returns (results, next_page_token); results use the web-result shape plus a 'place' dict."""
+    body: dict = {"textQuery": query, "pageSize": 20}
+    if page_token: body["pageToken"] = page_token
+    if center and radius_km: body["locationBias"] = {"circle": {"center": {"latitude": center[0], "longitude": center[1]}, "radius": min(50000.0, radius_km * 1000.0)}}
+    request = Request("https://places.googleapis.com/v1/places:searchText", data=json.dumps(body).encode(), method="POST",
+                      headers={"Content-Type": "application/json", "X-Goog-Api-Key": api_key, "X-Goog-FieldMask": PLACES_FIELDS})
+    try:
+        with urlopen(request, timeout=20) as response: data = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        detail = ""
+        try: detail = json.loads(exc.read().decode("utf-8")).get("error", {}).get("message", "")  # type: ignore[attr-defined]
+        except Exception: pass
+        raise RuntimeError(f"Google Places request failed: {detail or exc}") from exc
+    results = []
+    for place in data.get("places", []):
+        location = place.get("location") or {}
+        results.append({"title": (place.get("displayName") or {}).get("text", ""), "url": place.get("websiteUri", ""),
+                        "snippet": " ".join([(place.get("primaryTypeDisplayName") or {}).get("text", "")] + [t.replace("_", " ") for t in place.get("types", [])]),
+                        "place": {"id": place.get("id", ""), "name": (place.get("displayName") or {}).get("text", ""), "address": place.get("formattedAddress", ""),
+                                  "phone": place.get("nationalPhoneNumber") or place.get("internationalPhoneNumber") or "", "rating": place.get("rating") or 0,
+                                  "reviews": place.get("userRatingCount") or 0, "maps_url": place.get("googleMapsUri", ""), "status": place.get("businessStatus", ""),
+                                  "type": (place.get("primaryTypeDisplayName") or {}).get("text", ""), "types": place.get("types", []),
+                                  "lat": location.get("latitude"), "lon": location.get("longitude")}})
+    return results, data.get("nextPageToken")
+
+
+def _category_words(category: str) -> set[str]:
+    words = {w for w in re.findall(r"[a-z0-9]+", category.lower()) if len(w) > 3}
+    return CATEGORY_SYNONYMS.get(category.strip().lower(), words) or words
+
+
+def _site_matches_category(html: str, category: str) -> bool:
+    """The business's own homepage talks about the category (at least 2 mentions of its key words)."""
+    text = _visible_text(html).lower() if html else ""
+    return sum(len(re.findall(rf"\b{re.escape(word)}", text)) for word in _category_words(category)) >= 2
+
+
 def make_lead(result,category,town,state,country,query,ranking="Not available from this search provider"):
     text=' '.join((result.get('title',''),result.get('snippet',''))); name=_business_name(result.get('title',''),result.get('url','')); phone=_phone(text); email=_email(text); website=result.get('url','') or 'None found'; rating=_rating(text); reviews=_reviews(text); issues=[]
     if reviews==0: issues.append('zero visible reviews')
     elif reviews<10: issues.append('low review count')
+    place=result.get('place'); social='Not found'
+    if place:
+        if website!='None found' and _is_aggregator(website,''): social=website; website='None found'   # e.g. a Facebook page as the "website"
+        rating=float(place.get('rating') or 0); reviews=int(place.get('reviews') or 0); issues=[]
+        if reviews==0: issues.append('zero Google reviews')
+        elif reviews<10: issues.append('low Google review count')
+        if rating and rating<4: issues.append(f'Google rating {rating:.1f}')
     if website=='None found': issues.append('no website found')
     if website!='None found':
         parsed=urlparse(website if '://' in website else 'https://'+website); website=f"{parsed.scheme}://{parsed.netloc}/"
     audit=dict(_audit_website(website,phone,town)); page_html=audit.pop('_html','')
     found_url=result.get('url','')
     found_html=page_html if not found_url or found_url.rstrip('/')==website.rstrip('/') else _fetch_html(found_url)
-    if _looks_like_listing_page(found_html) or _looks_like_listing_page(page_html): return None
+    if not place and (_looks_like_listing_page(found_html) or _looks_like_listing_page(page_html)): return None
+    if place and not _relevant_business(SimpleNamespace(business_name=place['name']),category,result.get('snippet','')) and not _site_matches_category(page_html,category): return None
     contacts=find_contacts(website,page_html,country) if website!='None found' else {}
     region=_region(country)
     if contacts.get('phone'): phone=contacts['phone']
     elif phone!='Not found': phone=_format_phone(phone,region) or phone
     email=contacts.get('email') or email; address=contacts.get('address') or 'Not found'
+    if place:
+        phone=_format_phone(place.get('phone',''),region) or place.get('phone') or phone; address=place.get('address') or address
     if contacts.get('phone') and audit.get('nap','').startswith('Phone mismatch'): audit['nap']='Phone verified on site'
-    name=choose_business_name(result.get('title',''),result.get('url',''),page_html+contacts.get('_html',''),category,town,state,country); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
-    return LocalBusinessLead(name,town,state,country,business_category=category,full_address=address,phone=phone,email=email,website=website,trade_type=category,map_pack_ranking=ranking,website_https_status=audit['https'],mobile_friendly_status=audit['mobile'],page_title_status=audit['title'],meta_description_status=audit['meta_desc'],localbusiness_schema_status=audit['schema'],site_response_time=audit['speed'],nap_consistency_status=audit['nap'],local_landing_pages_status=audit['landing'],seo_opportunity_level=level,seo_opportunity_summary='; '.join(issues) or 'No major website issue detected',rating=rating or 0,reviews=reviews,issues=', '.join(issues),priority=level,contact_method='Email' if email!='Not found' else 'Phone',date_researched=str(date.today()),pitch_hook=f"Your {category} business has an opportunity to become more visible in {town}.",source_url=result.get('url',''),search_query=query)
+    name=place['name'] if place else choose_business_name(result.get('title',''),result.get('url',''),page_html+contacts.get('_html',''),category,town,state,country); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
+    lead=LocalBusinessLead(name,town,state,country,business_category=category,full_address=address,phone=phone,email=email,website=website,trade_type=category,map_pack_ranking=ranking,website_https_status=audit['https'],mobile_friendly_status=audit['mobile'],page_title_status=audit['title'],meta_description_status=audit['meta_desc'],localbusiness_schema_status=audit['schema'],site_response_time=audit['speed'],nap_consistency_status=audit['nap'],local_landing_pages_status=audit['landing'],seo_opportunity_level=level,seo_opportunity_summary='; '.join(issues) or 'No major website issue detected',rating=rating or 0,reviews=reviews,issues=', '.join(issues),priority=level,contact_method='Email' if email!='Not found' else 'Phone',date_researched=str(date.today()),pitch_hook=f"Your {category} business has an opportunity to become more visible in {town}.",source_url=result.get('url',''),search_query=query)
+    if place:
+        lead.google_maps_url=place.get('maps_url') or lead.google_maps_url; lead.lead_source='Google Business Profile (Google Places)'
+        if social!='Not found': lead.social_media_urls=social
+    return lead
 EXTRA_TERMS = ["consultant", "specialist", "firm", "studio", "experts", "contractor", "contact us", "about us", "reviews", "small business"]
 
 
@@ -459,61 +540,116 @@ def _expansion_stages(category, town, state, country, mode, radius_km, suburbs):
     yield "state-wide", town, [f"{category} {state} {country}", f"{category} company {state}", f"{category} services {state} {country}", f"local {category} {state}", f"{category} agency {state}", f"{category} business {state} {country}"]
 
 
-def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None):
-    """Keep searching ever-wider areas until `target` leads are found, or a safety limit is hit."""
+def _places_stages(category, town, state, country, radius_km, suburbs):
+    """(label, location, search radius km, query) for Google Places, widening only when needed."""
+    yield "town", town, radius_km, f"{category} in {town}, {state}, {country}"
+    yield "town", town, radius_km, f"{category} near {town}, {state}"
+    seen = {town.lower()}
+    for suburb in list(suburbs) + nearby_suburbs(town, state, country, radius_km, limit=15):
+        if suburb.lower() in seen: continue
+        seen.add(suburb.lower())
+        yield f"suburb {suburb}", suburb, radius_km, f"{category} in {suburb}, {state}, {country}"
+    for radius in dict.fromkeys([min(50, radius_km * 2), min(50, radius_km * 4), 50]):
+        if radius > radius_km: yield f"within {radius} km", town, radius, f"{category} near {town}, {state}, {country}"
+
+
+def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None,places_key=None):
+    """Keep searching ever-wider areas until `target` leads are found, or a safety limit is hit.
+
+    provider 'Google Places' searches Google Business Profiles first (verified businesses, real ratings,
+    distance-checked), then falls back to web search with `api_key` if it is given and more leads are needed."""
     from concurrent.futures import ThreadPoolExecutor
-    from types import SimpleNamespace
-    if not all(value.strip() for value in (category,town,state,country,api_key)): raise ValueError('Category, town, state, country, and search API key are required')
+    use_places=provider.lower().startswith('google')
+    if not all(value.strip() for value in (category,town,state,country)): raise ValueError('Category, town, state and country are required')
+    if use_places and not places_key: raise ValueError('A Google Places API key is required for the Google Places provider')
+    if not use_places and not (api_key or '').strip(): raise ValueError('A search API key is required')
     if mode.lower() not in {'quick','standard','deep'}: raise ValueError('Search mode must be Quick, Standard, or Deep')
-    search=tavily_search if provider.lower()=='tavily' else brave_search
+    search=brave_search if provider.lower()=='brave' else tavily_search
     max_queries=max_queries or min(150, max(40, target*4)); time_budget_s=time_budget_s or 20*60
-    started=time.time(); leads=[]; errors=[]; seen=set(); rejected=0; queries_run=0; used_queries=set(); areas=[]
+    started=time.time(); leads=[]; errors=[]; seen=set(); rejected=0; out_of_area=0; queries_run=0; used_queries=set(); areas=[]
+    stop=SimpleNamespace(reason='')
     def report(message):
-        if progress: progress(message,len(leads),{'candidates':len(leads)+rejected,'rejected':rejected,'queries':queries_run,'areas':len(areas)})
+        if progress: progress(message,len(leads),{'candidates':len(leads)+rejected,'rejected':rejected,'out_of_area':out_of_area,'queries':queries_run,'areas':len(areas)})
     def build(item):
-        result, query, location = item
-        try: return make_lead(result,category,location,state,country,query,str(result.get('map_pack_ranking','Not available from this search provider')))
+        result, query, location, ranking = item
+        try: return make_lead(result,category,location,state,country,query,ranking)
         except Exception as exc: errors.append(f"Could not process {result.get('url','')}: {type(exc).__name__}: {exc}"); return None
-    stop_reason=''
+    def can_continue():
+        if len(leads)>=target or stop.reason: return False
+        if cancelled and cancelled(): stop.reason='Search was stopped'
+        elif queries_run>=max_queries: stop.reason=f'Stopped at the safety limit of {max_queries} searches'
+        elif time.time()-started>time_budget_s: stop.reason=f'Stopped at the {time_budget_s//60}-minute time limit'
+        return not stop.reason
+    def add(candidates, pool):
+        nonlocal rejected
+        while candidates and len(leads)<target:
+            batch=candidates[:max(1,min(6,target-len(leads)))]; candidates=candidates[len(batch):]
+            report(f'Found {len(leads)}/{target} - checking {len(batch)} business(es)')
+            for lead in pool.map(build,batch):
+                if lead is None: rejected+=1; continue
+                key=_name_key(lead.business_name)
+                twin=next((i for i,other in enumerate(leads) if key and _name_key(other.business_name)==key),None)
+                if twin is not None:
+                    keep_existing=leads[twin].lead_source.startswith('Google')
+                    if not keep_existing and _domain_matches_name(lead.business_name,lead.website) and not _domain_matches_name(leads[twin].business_name,leads[twin].website): leads[twin]=lead
+                    continue
+                if len(leads)<target:
+                    leads.append(lead); report(f'Qualified {len(leads)}/{target}: {lead.business_name}')
     with ThreadPoolExecutor(max_workers=6) as pool:
-        for label, location, stage_queries in _expansion_stages(category,town,state,country,mode,radius_km,suburbs or []):
-            if len(leads)>=target or stop_reason: break
-            areas.append(label)
-            for query in stage_queries:
-                if len(leads)>=target: break
-                if cancelled and cancelled(): stop_reason='Search was stopped'; break
-                if queries_run>=max_queries: stop_reason=f'Stopped at the safety limit of {max_queries} searches'; break
-                if time.time()-started>time_budget_s: stop_reason=f'Stopped at the {time_budget_s//60}-minute time limit'; break
+        # 1) Google Business Profiles
+        if use_places:
+            center=geocode(town,state,country)
+            if not center: errors.append(f'Could not locate {town}, {state} on the map; Google results are not distance-checked')
+            for label, location, radius, query in _places_stages(category,town,state,country,radius_km,suburbs or []):
+                if not can_continue(): break
                 if query.lower() in used_queries: continue
-                used_queries.add(query.lower()); queries_run+=1
-                report(f'Found {len(leads)}/{target} - searching {label}')
-                depth='advanced' if label=='town' else 'basic'
-                try: results=search(api_key,query,state,20,depth)
-                except TypeError:
-                    try: results=search(api_key,query,state,20)
+                used_queries.add(query.lower())
+                if label not in areas: areas.append(label)
+                token=None
+                for page in range(3):
+                    if not can_continue(): break
+                    queries_run+=1; report(f'Found {len(leads)}/{target} - searching Google Maps ({label})')
+                    try: results,token=places_search(places_key,query,center,radius,token)
+                    except Exception as exc: errors.append(str(exc)); break
+                    candidates=[]
+                    for rank,result in enumerate(results,page*20+1):
+                        info=result['place']
+                        if info.get('status') and info['status']!='OPERATIONAL': rejected+=1; continue
+                        if center and info.get('lat') is not None and distance_km(center,(info['lat'],info['lon']))>radius*1.1: out_of_area+=1; continue
+                        key=normalize_domain(result.get('url','')) if result.get('url') and not _is_aggregator(result['url'],'') else 'place:'+info.get('id','')
+                        if key in seen: continue
+                        seen.add(key)
+                        ranking=f"#{rank} in Google Maps for '{query}'" if label=='town' else f"#{rank} in Google Maps ({label})"
+                        candidates.append((result,query,location,ranking))
+                    add(candidates,pool)
+                    if not token: break
+        # 2) Web search (main source for Tavily/Brave, fallback for Google Places)
+        if (api_key or '').strip() and can_continue():
+            if use_places: errors.append(f'Google Maps had {len(leads)} matching businesses; continuing with web search')
+            for label, location, stage_queries in _expansion_stages(category,town,state,country,mode,radius_km,suburbs or []):
+                if not can_continue(): break
+                areas.append(label)
+                for query in stage_queries:
+                    if not can_continue(): break
+                    if query.lower() in used_queries: continue
+                    used_queries.add(query.lower()); queries_run+=1
+                    report(f'Found {len(leads)}/{target} - searching the web ({label})')
+                    depth='advanced' if label=='town' else 'basic'
+                    try: results=search(api_key,query,state,20,depth)
+                    except TypeError:
+                        try: results=search(api_key,query,state,20)
+                        except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
                     except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
-                except Exception as exc: errors.append(f"Search failed for '{query}': {type(exc).__name__}: {exc}"); continue
-                candidates=[]
-                for result in results:
-                    if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; continue
-                    preview=SimpleNamespace(business_name=_business_name(result.get('title',''),result.get('url','')))
-                    if not _relevant_business(preview,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
-                    key=normalize_domain(result.get('url','')) or re.sub(r'[^a-z0-9]','',preview.business_name.lower())
-                    if key in seen: continue
-                    seen.add(key); candidates.append((result,query,location))
-                while candidates and len(leads)<target:
-                    batch=candidates[:max(1,min(6,target-len(leads)))]; candidates=candidates[len(batch):]
-                    report(f'Found {len(leads)}/{target} - checking {len(batch)} website(s) for contact details')
-                    for lead in pool.map(build,batch):
-                        if lead is None: rejected+=1; continue
-                        key=_name_key(lead.business_name)
-                        twin=next((i for i,other in enumerate(leads) if key and _name_key(other.business_name)==key),None)
-                        if twin is not None:
-                            if _domain_matches_name(lead.business_name,lead.website) and not _domain_matches_name(leads[twin].business_name,leads[twin].website): leads[twin]=lead
-                            continue
-                        if len(leads)<target:
-                            leads.append(lead); report(f'Qualified {len(leads)}/{target}: {lead.business_name}')
+                    candidates=[]
+                    for result in results:
+                        if _is_aggregator(result.get('url',''),result.get('title','')): rejected+=1; continue
+                        preview=SimpleNamespace(business_name=_business_name(result.get('title',''),result.get('url','')))
+                        if not _relevant_business(preview,category,f"{result.get('title','')} {result.get('snippet','')}"): rejected+=1; continue
+                        key=normalize_domain(result.get('url','')) or re.sub(r'[^a-z0-9]','',preview.business_name.lower())
+                        if key in seen: continue
+                        seen.add(key); candidates.append((result,query,location,'Not available from this search provider'))
+                    add(candidates,pool)
     if len(leads)<target:
-        why=stop_reason or 'No more matching businesses were found'
-        errors.append(f'{why}: found {len(leads)} of {target} after {queries_run} searches across {len(areas)} area(s) (widest: {areas[-1] if areas else town}); {rejected} unrelated result(s) rejected')
+        why=stop.reason or 'No more matching businesses were found'
+        errors.append(f'{why}: found {len(leads)} of {target} after {queries_run} searches across {len(areas)} area(s) (widest: {areas[-1] if areas else town}); {rejected} unrelated and {out_of_area} out-of-area result(s) rejected')
     return leads,errors

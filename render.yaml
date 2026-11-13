@@ -13,3 +13,5 @@ services:
         value: https://local-citation-automation-api.onrender.com
       - key: SEARCH_API_KEY
         sync: false
+      - key: GOOGLE_PLACES_API_KEY
+        sync: false
