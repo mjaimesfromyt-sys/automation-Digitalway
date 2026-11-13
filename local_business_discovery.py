@@ -478,6 +478,71 @@ def places_search(api_key: str, query: str, center: tuple[float, float] | None =
     return results, data.get("nextPageToken")
 
 
+OVERPASS_SERVERS = ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter")
+# Official OpenStreetMap tags for common categories (https://wiki.openstreetmap.org/wiki/Map_features)
+OSM_CATEGORY_TAGS = {
+    "digital marketing": ['office="advertising_agency"', 'office="marketing"'],
+    "marketing": ['office="advertising_agency"', 'office="marketing"'], "seo": ['office="advertising_agency"', 'office="it"'],
+    "web design": ['office="it"', 'office="advertising_agency"', 'craft="web_design"'],
+    "plumber": ['craft="plumber"'], "electrician": ['craft="electrician"'], "carpenter": ['craft="carpenter"'], "builder": ['craft="builder"', 'office="construction_company"'],
+    "roofer": ['craft="roofer"'], "painter": ['craft="painter"'], "landscaper": ['craft="gardener"', 'craft="landscaper"'], "hvac": ['craft="hvac"'],
+    "swimming pool contractor": ['shop="swimming_pool"', 'craft="swimming_pool"'], "pool": ['shop="swimming_pool"'],
+    "accountant": ['office="accountant"', 'office="tax_advisor"'], "lawyer": ['office="lawyer"'], "real estate": ['office="estate_agent"'],
+    "dentist": ['amenity="dentist"', 'healthcare="dentist"'], "physiotherapist": ['healthcare="physiotherapist"'], "chiropractor": ['healthcare="chiropractor"'],
+    "mechanic": ['shop="car_repair"'], "hairdresser": ['shop="hairdresser"'], "beauty salon": ['shop="beauty"'], "florist": ['shop="florist"'],
+    "veterinarian": ['amenity="veterinary"'], "cafe": ['amenity="cafe"'], "restaurant": ['amenity="restaurant"'], "gym": ['leisure="fitness_centre"'],
+    "cleaning": ['craft="cleaning"', 'office="cleaning"'], "locksmith": ['craft="locksmith"', 'shop="locksmith"'], "photographer": ['craft="photographer"'],
+}
+
+
+def _osm_query(category: str, center: tuple[float, float], radius_km: float) -> str:
+    around = f"(around:{int(radius_km * 1000)},{center[0]},{center[1]})"
+    key = category.strip().lower()
+    tags = OSM_CATEGORY_TAGS.get(key) or next((v for k, v in OSM_CATEGORY_TAGS.items() if k in key or key in k), [])
+    words = sorted(_category_words(category) | set(re.findall(r"[a-z]{4,}", key)))
+    name_regex = "|".join(re.escape(w) for w in words) or re.escape(key)
+    parts = [f"nwr[{tag}][name]{around};" for tag in tags]
+    parts.append(f'nwr[name~"{name_regex}",i][~"^(office|shop|craft|amenity|healthcare|leisure)$"~"."]{around};')
+    return f"[out:json][timeout:25];({''.join(parts)});out center tags 200;"
+
+
+def osm_search(category: str, center: tuple[float, float], radius_km: float) -> list[dict]:
+    """Businesses mapped on OpenStreetMap within radius_km of center, closest first (free, no key)."""
+    query = _osm_query(category, center, radius_km); data = None; last_error = None
+    for server in OVERPASS_SERVERS:
+        try:
+            with urlopen(Request(server, data=urlencode({"data": query}).encode(), headers={"User-Agent": "LocalCitationAutomation/1.0"}), timeout=30) as response:
+                data = json.loads(response.read().decode("utf-8")); break
+        except Exception as exc:
+            last_error = exc
+    if data is None: raise RuntimeError(f"OpenStreetMap lookup failed: {last_error}")
+    results = []
+    for element in data.get("elements", []):
+        tags = element.get("tags", {}); lat = element.get("lat") or (element.get("center") or {}).get("lat"); lon = element.get("lon") or (element.get("center") or {}).get("lon")
+        if not tags.get("name") or lat is None: continue
+        if tags.get("disused") or tags.get("abandoned") or str(tags.get("opening_hours", "")).lower() == "closed": continue
+        kind = next((f"{k}={tags[k]}" for k in ("office", "craft", "shop", "amenity", "healthcare", "leisure") if k in tags), "")
+        street = " ".join(filter(None, [tags.get("addr:housenumber"), tags.get("addr:street")]))
+        if street and tags.get("addr:unit"): street = f"{tags['addr:unit']}/{street}"
+        address = ", ".join(filter(None, [street, tags.get("addr:suburb") or tags.get("addr:city"), tags.get("addr:state"), tags.get("addr:postcode")]))
+        website = tags.get("website") or tags.get("contact:website") or tags.get("url") or ""
+        results.append({"title": tags["name"], "url": website, "snippet": f"{kind.replace('_', ' ').replace('=', ' ')} {tags.get('description', '')}",
+                        "place": {"id": f"osm:{element.get('type')}/{element.get('id')}", "name": tags["name"], "address": address if street else "",
+                                  "phone": tags.get("phone") or tags.get("contact:phone") or tags.get("contact:mobile") or "", "email": tags.get("email") or tags.get("contact:email") or "",
+                                  "rating": 0, "reviews": 0, "maps_url": f"https://www.openstreetmap.org/{element.get('type')}/{element.get('id')}", "status": "OPERATIONAL",
+                                  "type": kind, "types": [], "lat": float(lat), "lon": float(lon), "source": "osm",
+                                  "social": tags.get("contact:facebook") or tags.get("facebook") or tags.get("contact:instagram") or ""}})
+    results.sort(key=lambda r: distance_km(center, (r["place"]["lat"], r["place"]["lon"])))
+    return results
+
+
+def osm_available() -> bool:
+    try:
+        with urlopen(Request(OVERPASS_SERVERS[0].replace("interpreter", "status"), headers={"User-Agent": "LocalCitationAutomation/1.0"}), timeout=8) as response: return response.status == 200
+    except Exception:
+        return False
+
+
 def _category_words(category: str) -> set[str]:
     words = {w for w in re.findall(r"[a-z0-9]+", category.lower()) if len(w) > 3}
     return CATEGORY_SYNONYMS.get(category.strip().lower(), words) or words
@@ -497,7 +562,8 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
     if place:
         if website!='None found' and _is_aggregator(website,''): social=website; website='None found'   # e.g. a Facebook page as the "website"
         rating=float(place.get('rating') or 0); reviews=int(place.get('reviews') or 0); issues=[]
-        if reviews==0: issues.append('zero Google reviews')
+        if place.get('source')=='osm': rating=rating or (_rating(text) or 0); reviews=reviews or _reviews(text)
+        elif reviews==0: issues.append('zero Google reviews')
         elif reviews<10: issues.append('low Google review count')
         if rating and rating<4: issues.append(f'Google rating {rating:.1f}')
     if website=='None found': issues.append('no website found')
@@ -515,11 +581,13 @@ def make_lead(result,category,town,state,country,query,ranking="Not available fr
     email=contacts.get('email') or email; address=contacts.get('address') or 'Not found'
     if place:
         phone=_format_phone(place.get('phone',''),region) or place.get('phone') or phone; address=place.get('address') or address
+        if place.get('email') and email=='Not found': email=place['email']
+        if place.get('social') and social=='Not found': social=place['social']
     if contacts.get('phone') and audit.get('nap','').startswith('Phone mismatch'): audit['nap']='Phone verified on site'
     name=place['name'] if place else choose_business_name(result.get('title',''),result.get('url',''),page_html+contacts.get('_html',''),category,town,state,country); issues += [value for value in audit.values() if any(word in value.lower() for word in ('missing','insecure','slow','mismatch','no visible','failed','could not'))]; verified_issues=[issue for issue in issues if not any(marker in issue.lower() for marker in ('could not verify','failed:','not checked'))]; level='VERY HIGH' if len(verified_issues)>=5 else 'HIGH' if len(verified_issues)>=3 else 'MEDIUM' if verified_issues else 'UNKNOWN'
     lead=LocalBusinessLead(name,town,state,country,business_category=category,full_address=address,phone=phone,email=email,website=website,trade_type=category,map_pack_ranking=ranking,website_https_status=audit['https'],mobile_friendly_status=audit['mobile'],page_title_status=audit['title'],meta_description_status=audit['meta_desc'],localbusiness_schema_status=audit['schema'],site_response_time=audit['speed'],nap_consistency_status=audit['nap'],local_landing_pages_status=audit['landing'],seo_opportunity_level=level,seo_opportunity_summary='; '.join(issues) or 'No major website issue detected',rating=rating or 0,reviews=reviews,issues=', '.join(issues),priority=level,contact_method='Email' if email!='Not found' else 'Phone',date_researched=str(date.today()),pitch_hook=f"Your {category} business has an opportunity to become more visible in {town}.",source_url=result.get('url',''),search_query=query)
     if place:
-        lead.google_maps_url=place.get('maps_url') or lead.google_maps_url; lead.lead_source='Google Business Profile (Google Places)'
+        lead.google_maps_url=place.get('maps_url') or lead.google_maps_url; lead.lead_source='OpenStreetMap' if place.get('source')=='osm' else 'Google Business Profile (Google Places)'
         if social!='Not found': lead.social_media_urls=social
     return lead
 EXTRA_TERMS = ["consultant", "specialist", "firm", "studio", "experts", "contractor", "contact us", "about us", "reviews", "small business"]
@@ -553,7 +621,7 @@ def _places_stages(category, town, state, country, radius_km, suburbs):
         if radius > radius_km: yield f"within {radius} km", town, radius, f"{category} near {town}, {state}, {country}"
 
 
-def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None,places_key=None):
+def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None,places_key=None,use_osm=True):
     """Keep searching ever-wider areas until `target` leads are found, or a safety limit is hit.
 
     provider 'Google Places' searches Google Business Profiles first (verified businesses, real ratings,
@@ -590,15 +658,33 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
                 key=_name_key(lead.business_name)
                 twin=next((i for i,other in enumerate(leads) if key and _name_key(other.business_name)==key),None)
                 if twin is not None:
-                    keep_existing=leads[twin].lead_source.startswith('Google')
+                    keep_existing=leads[twin].lead_source.startswith(('Google','OpenStreetMap'))
                     if not keep_existing and _domain_matches_name(lead.business_name,lead.website) and not _domain_matches_name(leads[twin].business_name,leads[twin].website): leads[twin]=lead
                     continue
                 if len(leads)<target:
                     leads.append(lead); report(f'Qualified {len(leads)}/{target}: {lead.business_name}')
     with ThreadPoolExecutor(max_workers=6) as pool:
+        # 0) OpenStreetMap: free, no key, verified map locations
+        center=geocode(town,state,country) if use_osm else None
+        if use_osm and not center: errors.append(f'Could not locate {town}, {state} on the map; skipped OpenStreetMap')
+        if center:
+            for radius in dict.fromkeys([radius_km, min(50, radius_km*2), min(50, radius_km*4)]):
+                if not can_continue(): break
+                label=f'OpenStreetMap within {radius} km'; areas.append(label); queries_run+=1
+                report(f'Found {len(leads)}/{target} - searching {label}')
+                try: results=osm_search(category,center,radius)
+                except Exception as exc: errors.append(str(exc)); break
+                candidates=[]
+                for result in results:
+                    info=result['place']
+                    key=normalize_domain(result.get('url','')) if result.get('url') and not _is_aggregator(result['url'],'') else 'place:'+info['id']
+                    if key in seen: continue
+                    seen.add(key)
+                    candidates.append((result,label,town,f"Mapped on OpenStreetMap, {distance_km(center,(info['lat'],info['lon'])):.1f} km from {town}"))
+                add(candidates,pool)
         # 1) Google Business Profiles
         if use_places:
-            center=geocode(town,state,country)
+            center=center or geocode(town,state,country)
             if not center: errors.append(f'Could not locate {town}, {state} on the map; Google results are not distance-checked')
             for label, location, radius, query in _places_stages(category,town,state,country,radius_km,suburbs or []):
                 if not can_continue(): break
