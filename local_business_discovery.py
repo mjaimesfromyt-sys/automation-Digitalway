@@ -140,7 +140,10 @@ def _suburbs_within(known, town, state, country, radius_km, limit):
 
 
 def nearby_suburbs(town: str, state: str, country: str, radius_km: int, limit: int = 15) -> list[str]:
-    """Real nearby suburbs/towns from OpenStreetMap, closest first. Returns [] if the lookup fails."""
+    """Real nearby suburbs/towns, closest first: bundled data for Australia, else OpenStreetMap. [] if unknown."""
+    if _is_australia(country):
+        center = au_locate(town, state)
+        if center: return [name for name, _ in au_nearby(center, radius_km) if name.lower() != town.strip().lower()][:limit]
     headers = {"User-Agent": "LocalCitationAutomation/1.0"}
     try:
         url = "https://nominatim.openstreetmap.org/search?" + urlencode({"q": f"{town}, {state}, {country}", "format": "json", "limit": 1})
@@ -450,11 +453,58 @@ def find_contacts(website: str, first_html: str, country: str) -> dict[str, str]
     return found
 
 
+AU_STATES = {"victoria": "VIC", "vic": "VIC", "new south wales": "NSW", "nsw": "NSW", "queensland": "QLD", "qld": "QLD",
+             "south australia": "SA", "sa": "SA", "western australia": "WA", "wa": "WA", "tasmania": "TAS", "tas": "TAS",
+             "northern territory": "NT", "nt": "NT", "australian capital territory": "ACT", "act": "ACT"}
+_AU_PLACES: list[tuple[str, str, float, float, int]] | None = None
+
+
+def _is_australia(country: str) -> bool:
+    return (country or "").strip().lower() in {"australia", "au", "aus"}
+
+
+def _au_places() -> list[tuple[str, str, float, float, int]]:
+    """Australian populated places bundled with the app (GeoNames, CC BY 4.0 - see assets/au_places.NOTICE.md)."""
+    global _AU_PLACES
+    if _AU_PLACES is None:
+        import gzip
+        path = Path(__file__).resolve().parent / "assets" / "au_places.tsv.gz"
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as handle:
+                next(handle)
+                _AU_PLACES = [(n, st, float(la), float(lo), int(pop or 0)) for n, st, la, lo, pop in (line.rstrip("\n").split("\t") for line in handle)]
+        except Exception:
+            _AU_PLACES = []
+    return _AU_PLACES
+
+
+def au_locate(town: str, state: str = "") -> tuple[float, float] | None:
+    """Centre of an Australian town/suburb from the bundled data (no network)."""
+    code = AU_STATES.get((state or "").strip().lower(), (state or "").strip().upper())
+    matches = [p for p in _au_places() if p[0].lower() == town.strip().lower() and (not code or p[1] == code)]
+    if not matches: return None
+    best = max(matches, key=lambda p: p[4])
+    return (best[2], best[3])
+
+
+def au_nearby(center: tuple[float, float], radius_km: float) -> list[tuple[str, float]]:
+    """(suburb, km) within radius_km of center, closest first, one entry per name."""
+    found: dict[str, tuple[str, float]] = {}
+    for name, _, lat, lon, _ in _au_places():
+        if abs(lat - center[0]) > radius_km / 100 or abs(lon - center[1]) > radius_km / 80: continue   # cheap box filter first
+        km = distance_km(center, (lat, lon))
+        if km <= radius_km and (name.lower() not in found or km < found[name.lower()][1]): found[name.lower()] = (name, round(km, 1))
+    return sorted(found.values(), key=lambda item: item[1])
+
+
 _GEOCODE_CACHE: dict[str, tuple[float, float] | None] = {}
 
 
 def geocode(town: str, state: str, country: str) -> tuple[float, float] | None:
     """Town centre (lat, lon) from OpenStreetMap; None if unknown."""
+    if _is_australia(country):
+        local = au_locate(town, state)
+        if local: return local
     key = f"{town}|{state}|{country}".lower()
     if key not in _GEOCODE_CACHE:
         try:
@@ -514,7 +564,10 @@ OSM_CATEGORY_TAGS = {
     "plumber": ['craft="plumber"'], "electrician": ['craft="electrician"'], "carpenter": ['craft="carpenter"'], "builder": ['craft="builder"', 'office="construction_company"'],
     "roofer": ['craft="roofer"'], "painter": ['craft="painter"'], "landscaper": ['craft="gardener"', 'craft="landscaper"'], "hvac": ['craft="hvac"'],
     "swimming pool contractor": ['shop="swimming_pool"', 'craft="swimming_pool"'], "pool": ['shop="swimming_pool"'],
-    "accountant": ['office="accountant"', 'office="tax_advisor"'], "lawyer": ['office="lawyer"'], "real estate": ['office="estate_agent"'],
+    "accountant": ['office="accountant"', 'office="tax_advisor"'],
+    "insurance": ['office="insurance"'], "insurance broker": ['office="insurance"'], "insurance company": ['office="insurance"'],
+    "mortgage broker": ['office="financial"', 'office="financial_advisor"'], "finance broker": ['office="financial"', 'office="financial_advisor"'],
+    "financial planner": ['office="financial_advisor"'], "financial adviser": ['office="financial_advisor"'], "financial advisor": ['office="financial_advisor"'], "lawyer": ['office="lawyer"'], "real estate": ['office="estate_agent"'],
     "dentist": ['amenity="dentist"', 'healthcare="dentist"'], "physiotherapist": ['healthcare="physiotherapist"'], "chiropractor": ['healthcare="chiropractor"'],
     "mechanic": ['shop="car_repair"'], "hairdresser": ['shop="hairdresser"'], "beauty salon": ['shop="beauty"'], "florist": ['shop="florist"'],
     "veterinarian": ['amenity="veterinary"'], "cafe": ['amenity="cafe"'], "restaurant": ['amenity="restaurant"'], "gym": ['leisure="fitness_centre"'],
@@ -695,17 +748,22 @@ EXTRA_TERMS = ["consultant", "specialist", "firm", "studio", "experts", "contrac
 
 
 def _expansion_stages(category, town, state, country, mode, radius_km, suburbs, known=None):
-    """Ever-wider groups of (label, location, queries). Later stages are only used when earlier ones run dry."""
+    """Ever-wider groups of (label, location, queries). Later stages are only used when earlier ones run dry.
+
+    Order: the town, chosen suburbs, nearby suburbs within the radius (most productive), more wording in
+    the town, suburbs at 2x/4x the radius, then state-wide."""
     yield "town", town, _query_variations(category, town, state, country, mode, radius_km, [])
-    for suburb in suburbs:
-        yield f"suburb {suburb}", suburb, [f"{category} {suburb} {state}", f"{category} company {suburb} {state}"]
-    yield "more wording", town, [f"{category} {term} {town} {state}" for term in EXTRA_TERMS]
-    seen = {s.lower() for s in suburbs} | {town.lower()}
-    for radius in dict.fromkeys([radius_km, min(100, radius_km * 2), min(100, radius_km * 4), 100]):
-        for suburb in _suburbs_within(known, town, state, country, radius, 25):
+    seen = {town.lower()}
+    def suburb_stage(names, radius=None):
+        for suburb in names:
             if suburb.lower() in seen: continue
             seen.add(suburb.lower())
-            yield f"suburb {suburb} (within {radius} km)", suburb, [f"{category} {suburb} {state}", f"{category} services {suburb} {state}"]
+            yield (f"suburb {suburb}" + (f" (within {radius} km)" if radius else "")), suburb, [f"{category} {suburb} {state}", f"{category} services {suburb} {state}"]
+    yield from suburb_stage(suburbs)
+    yield from suburb_stage(_suburbs_within(known, town, state, country, radius_km, 25), radius_km)
+    yield "more wording", town, [f"{category} {term} {town} {state}" for term in EXTRA_TERMS]
+    for radius in dict.fromkeys([min(100, radius_km * 2), min(100, radius_km * 4), 100]):
+        if radius > radius_km: yield from suburb_stage(_suburbs_within(known, town, state, country, radius, 25), radius)
     yield "state-wide", town, [f"{category} {state} {country}", f"{category} company {state}", f"{category} services {state} {country}", f"local {category} {state}", f"{category} agency {state}", f"{category} business {state} {country}"]
 
 
