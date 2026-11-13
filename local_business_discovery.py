@@ -566,6 +566,51 @@ def _places(cc: str) -> list[tuple[str, str, str, float, float, int]]:
     return _PLACES[cc]
 
 
+_REGION_NAMES: dict[str, list[tuple[str, str]]] | None = None
+
+
+def list_countries() -> list[dict]:
+    """All countries for the location picker: [{code, name, aliases}]."""
+    rows = []
+    try:
+        for line in (ASSETS / "world_countries.tsv").read_text(encoding="utf-8").splitlines()[1:]:
+            iso2, iso3, name = line.split("\t")
+            aliases = sorted({a for a, code in COUNTRY_ALIASES.items() if code == iso2} | {iso2.lower(), iso3.lower()})
+            rows.append({"code": iso2, "name": name, "aliases": aliases})
+    except Exception:
+        pass
+    return sorted(rows, key=lambda r: r["name"])
+
+
+def list_regions(country: str) -> list[dict]:
+    """States / provinces / regions of a country with how many places each holds: [{code, name, places}]."""
+    global _REGION_NAMES
+    cc = country_code(country) or (country or "").upper()
+    if _REGION_NAMES is None:
+        import gzip
+        _REGION_NAMES = {}
+        try:
+            with gzip.open(ASSETS / "world_admin1.tsv.gz", "rt", encoding="utf-8") as handle:
+                next(handle)
+                for line in handle:
+                    code, name, _ = line.rstrip("\n").split("\t")
+                    c, r = code.split(".", 1); _REGION_NAMES.setdefault(c, []).append((r, name))
+        except Exception:
+            pass
+    counts: dict[str, int] = {}
+    for _, _, region, _, _, _ in _places(cc): counts[region] = counts.get(region, 0) + 1
+    return sorted(({"code": r, "name": n, "places": counts.get(r, 0)} for r, n in _REGION_NAMES.get(cc, [])), key=lambda r: r["name"])
+
+
+def list_towns(country: str, region: str) -> list[str]:
+    """Towns and suburbs in a region, largest first. `region` may be a code or a name."""
+    cc = country_code(country) or (country or "").upper()
+    rc = region if any(p[2] == region for p in _places(cc)) else _region_code(cc, region)
+    if not rc: return []
+    rows = sorted((p for p in _places(cc) if p[2] == rc), key=lambda p: (-p[5], p[0]))
+    return list(dict.fromkeys(p[0] for p in rows))
+
+
 def place_locate(town: str, state: str = "", country: str = "") -> tuple[float, float] | None:
     """Centre of a town/suburb from the bundled data (no network). State narrows the match when recognised."""
     cc = country_code(country)

@@ -136,3 +136,69 @@ async function applyDirectories(){const indexes=[...document.querySelectorAll('#
  catch(e){setDirStatus('Could not update the workbook: '+(e.message||e))}}
 async function copyText(btn){const text=btn.getAttribute('data-copy')||'';let ok=false;try{await navigator.clipboard.writeText(text);ok=true}catch(_){try{const t=document.createElement('textarea');t.value=text;t.style.position='fixed';t.style.opacity='0';document.body.appendChild(t);t.select();ok=document.execCommand('copy');t.remove()}catch(_){}}
  const old=btn.textContent;btn.textContent=ok?'Copied':'Copy failed';btn.classList.toggle('copied',ok);setTimeout(()=>{btn.textContent=old;btn.classList.remove('copied')},1400)}
+
+/* ---- Location pickers: country -> state/region -> town (searchable, from the app's built-in place data) ---- */
+const placeCache={};
+function placeJSON(path){if(!placeCache[path])placeCache[path]=fetch(cloudUrl()+path).then(r=>r.ok?r.json():[]).catch(()=>[]);return placeCache[path]}
+const cbNorm=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim();
+function cbHighlight(text,q){if(!q)return esc(text);const i=cbNorm(text).indexOf(cbNorm(q));return i<0?esc(text):esc(text.slice(0,i))+'<mark>'+esc(text.slice(i,i+q.length))+'</mark>'+esc(text.slice(i+q.length))}
+function makeCombo(id,opts){
+ const input=$(id),field=$(id+'Field'),list=$(id+'List'),meta=$(id+'Meta'),clear=field.querySelector('.cb-clear');
+ let items=[],shown=[],active=-1,value=null;
+ const api={setItems(next,note){items=next||[];meta.textContent=note||''},enable(on,ph){input.disabled=!on;if(ph)input.placeholder=ph},
+  reset(){value=null;input.value='';clear.hidden=true;close()},set(item){value=item;input.value=item?item.label:'';clear.hidden=!item},get value(){return value},focus(){input.focus()}};
+ function render(){const q=input.value,nq=cbNorm(q);
+  const exact=nq?items.filter(it=>it.alias&&it.alias.includes(nq)):[];
+  let matches=nq?exact.concat(items.filter(it=>!exact.includes(it)&&cbNorm(it.label).startsWith(nq))):items.slice();
+  if(nq)matches=matches.concat(items.filter(it=>!matches.includes(it)&&cbNorm(it.label).includes(nq)));
+  shown=matches.slice(0,80);
+  let html=shown.map((it,i)=>`<li role="option" id="${id}-o${i}" data-i="${i}" class="${i===active?'active':''}" aria-selected="${i===active}"><span>${cbHighlight(it.label,q)}</span>${it.hint?`<small>${esc(it.hint)}</small>`:''}</li>`).join('');
+  if(!shown.length)html=`<li class="cb-note">${items.length?'No match for “'+esc(q)+'”':esc(opts.emptyNote||'Nothing to choose from yet')}</li>`;
+  if(opts.allowCustom&&nq&&!items.some(it=>cbNorm(it.label)===nq))html+=`<li role="option" class="cb-custom" data-custom="1" id="${id}-oc">Use “${esc(q.trim())}” as typed</li>`;
+  if(matches.length>shown.length)html+=`<li class="cb-note">${(matches.length-shown.length).toLocaleString()} more. Keep typing to narrow it down.</li>`;
+  list.innerHTML=html;list.hidden=false;input.setAttribute('aria-expanded','true');input.setAttribute('aria-activedescendant',active>=0?`${id}-o${active}`:'')}
+ function close(){list.hidden=true;active=-1;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant')}
+ function choose(it){value=it;input.value=it.label;clear.hidden=false;close();opts.onChange(it,true)}
+ function chooseCustom(){const t=input.value.trim();if(!t)return;const n=cbNorm(t);const match=items.find(it=>cbNorm(it.label)===n)||items.find(it=>it.alias&&it.alias.includes(n));choose(match||{label:t,custom:true})}
+ function pickActive(){const li=list.querySelectorAll('li[role=option]')[active];if(li){li.dataset.custom?chooseCustom():choose(shown[+li.dataset.i])}else if(opts.allowCustom)chooseCustom()}
+ input.addEventListener('focus',()=>{if(!input.disabled){active=-1;render()}});
+ input.addEventListener('input',()=>{const had=value;value=null;clear.hidden=!input.value;active=0;render();if(had)opts.onChange(null,true)});
+ input.addEventListener('keydown',e=>{const n=list.querySelectorAll('li[role=option]').length;
+  if(e.key==='ArrowDown'){e.preventDefault();if(list.hidden){render();return}active=Math.min(n-1,active+1);render();list.querySelector('.active')?.scrollIntoView({block:'nearest'})}
+  else if(e.key==='ArrowUp'){e.preventDefault();active=Math.max(0,active-1);render();list.querySelector('.active')?.scrollIntoView({block:'nearest'})}
+  else if(e.key==='Enter'){if(!list.hidden){e.preventDefault();pickActive()}}
+  else if(e.key==='Escape'){close()}
+  else if(e.key==='Tab'&&!list.hidden&&input.value&&!value){pickActive()}});
+ list.addEventListener('mousedown',e=>{const li=e.target.closest('li[role=option]');if(!li)return;e.preventDefault();li.dataset.custom?chooseCustom():choose(shown[+li.dataset.i])});
+ input.addEventListener('blur',()=>setTimeout(()=>{close();if(!value&&input.value.trim()&&opts.allowCustom)chooseCustom()},150));
+ clear.addEventListener('click',()=>{api.reset();opts.onChange(null,true);input.focus()});
+ return api}
+(function setupLocationPickers(){
+ if(!$('businessCountryField'))return;
+ const fmt=n=>Number(n).toLocaleString();
+ let C,R,T;
+ function remember(){try{localStorage.setItem('cw-location',JSON.stringify({c:C.value,r:R.value,t:T.value}))}catch(_){}}
+ async function loadRegions(country,focusNext){
+  R.reset();T.reset();T.enable(false,'Choose a state or region first');T.setItems([],'');
+  if(!country){R.enable(false,'Choose a country first');R.setItems([],'');return}
+  R.enable(false,'Loading states / regions…');
+  const regions=country.code?await placeJSON('/api/places/regions?country='+encodeURIComponent(country.code)):[];
+  if(C.value!==country)return;
+  R.setItems(regions.map(r=>({label:r.name,code:r.code,hint:r.places?fmt(r.places)+' places':''})),regions.length?`${regions.length} states / regions in ${country.label}`:'No list for this country. Type a state or region.');
+  R.enable(true,regions.length?`Search ${regions.length} states / regions`:'Type a state or region');if(focusNext)setTimeout(()=>R.focus(),0)}
+ async function loadTowns(country,region,focusNext){
+  T.reset();
+  if(!country||!region){T.enable(false,'Choose a state or region first');T.setItems([],'');return}
+  T.enable(false,'Loading towns…');
+  const towns=(country.code&&!region.custom)?await placeJSON(`/api/places/towns?country=${encodeURIComponent(country.code)}&region=${encodeURIComponent(region.code||region.label)}`):[];
+  if(R.value!==region)return;
+  T.setItems(towns.map(n=>({label:n})),towns.length?`${fmt(towns.length)} towns and suburbs in ${region.label}, largest first`:'No list for this region. Type a town or city.');
+  T.enable(true,towns.length?`Search ${fmt(towns.length)} towns and suburbs`:'Type a town or city');if(focusNext)setTimeout(()=>T.focus(),0)}
+ C=makeCombo('businessCountry',{allowCustom:true,emptyNote:'Loading countries…',onChange:(it,user)=>{loadRegions(it,user);remember()}});
+ R=makeCombo('businessState',{allowCustom:true,onChange:(it,user)=>{loadTowns(C.value,it,user);remember()}});
+ T=makeCombo('businessTown',{allowCustom:true,onChange:()=>remember()});
+ placeJSON('/api/places/countries').then(async countries=>{
+  C.setItems(countries.map(c=>({label:c.name,code:c.code,hint:c.code,alias:c.aliases||[]})),countries.length?`All ${countries.length} countries`:'');
+  let saved=null;try{saved=JSON.parse(localStorage.getItem('cw-location')||'null')}catch(_){}
+  if(saved&&saved.c){const c=countries.find(x=>x.code===saved.c.code);const cItem=c?{label:c.name,code:c.code}:saved.c;C.set(cItem);await loadRegions(cItem,false);
+   if(saved.r){R.set(saved.r);await loadTowns(cItem,saved.r,false);if(saved.t)T.set(saved.t)}}})})();
