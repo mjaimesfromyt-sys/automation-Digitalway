@@ -4,15 +4,17 @@ import logging
 import csv
 import io
 import os
+import re
 import secrets
 import threading
 import time
 from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timezone
+from urllib.parse import unquote
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from openpyxl import Workbook
@@ -104,6 +106,105 @@ def asset(name: str) -> Any:
 
 
 _OSM_STATUS: tuple[bool, float, dict[str, str]] = (False, 0.0, {})
+
+
+# ---- Directory discovery for uploaded client workbooks ---------------------------------------------------------
+# Uploaded workbooks are kept in memory only (never written to disk) and expire after a few hours.
+CITATION_UPLOADS: dict[str, dict[str, Any]] = {}
+MAX_WORKBOOK_BYTES = 25 * 1024 * 1024
+UPLOAD_TTL_SECONDS = 4 * 3600
+CANCELLED_JOBS: set[str] = set()
+
+
+def _prune_uploads() -> None:
+    now = time.time()
+    for key in [k for k, v in CITATION_UPLOADS.items() if now - v["created"] > UPLOAD_TTL_SECONDS]: CITATION_UPLOADS.pop(key, None)
+    while len(CITATION_UPLOADS) > 40: CITATION_UPLOADS.pop(min(CITATION_UPLOADS, key=lambda k: CITATION_UPLOADS[k]["created"]))
+
+
+class DirectoryDiscovery(BaseModel):
+    upload_id: str = Field(min_length=3, max_length=120)
+    category: str = Field(min_length=1, max_length=200)
+    city: str = Field(default="", max_length=120)
+    state: str = Field(default="", max_length=80)
+    country: str = Field(min_length=1, max_length=80)
+    competitors: str = Field(default="", max_length=5000)
+    provider: str = Field(default="Tavily", pattern=r"^(Tavily|Brave)$")
+    target: int = Field(default=20, ge=1, le=100)
+
+
+class DirectoryApproval(BaseModel):
+    job_id: str = Field(min_length=3, max_length=120)
+    indexes: list[int] = Field(min_length=1, max_length=200)
+    month_label: str | None = Field(default=None, max_length=60)
+
+
+@app.post("/api/citations/upload", dependencies=[Depends(require_token)], include_in_schema=False)
+async def upload_workbook(request: Request, x_filename: str = Header(default="workbook.xlsx")) -> dict[str, Any]:
+    """Upload a client workbook (raw .xlsx body). Returns what was found in its Local Citations sheet."""
+    data = await request.body()
+    if not data: raise HTTPException(400, "The file is empty.")
+    if len(data) > MAX_WORKBOOK_BYTES: raise HTTPException(413, "The workbook is larger than 25 MB.")
+    if not data.startswith(b"PK"): raise HTTPException(400, "Please upload an Excel .xlsx file.")
+    from citation_discovery import read_workbook
+    try: info = read_workbook(data)
+    except ValueError as exc: raise HTTPException(422, str(exc))
+    except Exception as exc: raise HTTPException(422, f"Could not read this workbook: {type(exc).__name__}")
+    _prune_uploads()
+    upload_id = f"wb-{secrets.token_urlsafe(12)}"
+    CITATION_UPLOADS[upload_id] = {"data": data, "info": info, "filename": os.path.basename(unquote(x_filename))[:150] or "workbook.xlsx", "created": time.time()}
+    client = {k: info["client"].get(k, "") for k in ("name", "website", "category", "phone", "address")}
+    return {"upload_id": upload_id, "sheet": info["sheet"], "existing_count": len(info["existing"]), "client": client, "town": info["town"], "state": info["state"]}
+
+
+def run_directory_discovery(job_id: str, item: DirectoryDiscovery) -> None:
+    job = JOBS[job_id]; upload = CITATION_UPLOADS.get(item.upload_id)
+    job.update(status="running", message="Searching for directories", current=0, total=item.target)
+    try:
+        from citation_discovery import discover_directories
+        competitors = [line.strip() for line in item.competitors.splitlines() if line.strip()]
+        def progress(message: str, count: int) -> None: job.update(message=message, current=count)
+        results, errors = discover_directories(upload["info"], item.category, item.city, item.state, item.country, competitors,
+                                               os.getenv("SEARCH_API_KEY", ""), item.provider, item.target, progress, lambda: job_id in CANCELLED_JOBS)
+        stopped = job_id in CANCELLED_JOBS
+        job.update(status="stopped" if stopped else "completed", results=results, errors=errors, current=len(results),
+                   message=("Stopped. " if stopped else "") + f"Found {len(results)} new director{'y' if len(results) == 1 else 'ies'} the client is not listed on")
+    except Exception as exc:
+        job.update(status="failed", message=f"Directory discovery failed: {type(exc).__name__}: {exc}")
+
+
+@app.post("/api/citations/discover", dependencies=[Depends(require_token)], include_in_schema=False)
+def discover_citations(item: DirectoryDiscovery) -> dict[str, Any]:
+    if item.upload_id not in CITATION_UPLOADS: raise HTTPException(404, "Workbook not found or expired. Please upload it again.")
+    if not os.getenv("SEARCH_API_KEY"): raise HTTPException(503, "SEARCH_API_KEY is not configured on Render")
+    job_id = f"job-{secrets.token_urlsafe(12)}"
+    JOBS[job_id] = {"id": job_id, "kind": "directories", "upload_id": item.upload_id, "status": "queued", "message": "Queued", "current": 0, "total": item.target, "events": []}
+    threading.Thread(target=run_directory_discovery, args=(job_id, item), daemon=True).start()
+    return JOBS[job_id]
+
+
+@app.post("/api/jobs/{job_id}/stop", dependencies=[Depends(require_token)], include_in_schema=False)
+def stop_job(job_id: str) -> dict[str, Any]:
+    if job_id not in JOBS: raise HTTPException(404, "Job not found")
+    CANCELLED_JOBS.add(job_id); JOBS[job_id]["message"] = "Stopping…"
+    return JOBS[job_id]
+
+
+@app.post("/api/citations/{upload_id}/apply", dependencies=[Depends(require_token)], include_in_schema=False)
+def apply_citations(upload_id: str, item: DirectoryApproval) -> Any:
+    """Download the uploaded workbook with the selected directories added to its Local Citations sheet."""
+    upload = CITATION_UPLOADS.get(upload_id); job = JOBS.get(item.job_id)
+    if not upload: raise HTTPException(404, "Workbook not found or expired. Please upload it again.")
+    if not job or job.get("upload_id") != upload_id or not job.get("results"): raise HTTPException(409, "Run the discovery for this workbook first.")
+    results = job["results"]
+    chosen = [results[i] for i in dict.fromkeys(item.indexes) if 0 <= i < len(results)]
+    from citation_discovery import add_directories
+    try: data = add_directories(upload["data"], upload["info"], chosen, item.month_label)
+    except ValueError as exc: raise HTTPException(422, str(exc))
+    base = re.sub(r"\.xlsx$", "", upload["filename"], flags=re.I)
+    name = re.sub(r"[^\w .()-]", "_", f"{base} - updated.xlsx")
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.get("/api/osm-query", dependencies=[Depends(require_token)], include_in_schema=False)
