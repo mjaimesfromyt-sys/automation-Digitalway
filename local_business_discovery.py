@@ -511,11 +511,16 @@ def osm_search(category: str, center: tuple[float, float], radius_km: float) -> 
     query = _osm_query(category, center, radius_km); data = None; last_error = None
     for server in OVERPASS_SERVERS:
         try:
-            with urlopen(Request(server, data=urlencode({"data": query}).encode(), headers={"User-Agent": "LocalCitationAutomation/1.0"}), timeout=30) as response:
+            with urlopen(Request(server, data=urlencode({"data": query}).encode(), headers={"User-Agent": "LocalCitationAutomation/1.0"}), timeout=15) as response:
                 data = json.loads(response.read().decode("utf-8")); break
         except Exception as exc:
             last_error = exc
     if data is None: raise RuntimeError(f"OpenStreetMap lookup failed: {last_error}")
+    return osm_parse(data, center)
+
+
+def osm_parse(data: dict, center: tuple[float, float]) -> list[dict]:
+    """Turn an Overpass JSON response into search results (closest first)."""
     results = []
     for element in data.get("elements", []):
         tags = element.get("tags", {}); lat = element.get("lat") or (element.get("center") or {}).get("lat"); lon = element.get("lon") or (element.get("center") or {}).get("lon")
@@ -632,7 +637,7 @@ def _places_stages(category, town, state, country, radius_km, suburbs):
         if radius > radius_km: yield f"within {radius} km", town, radius, f"{category} near {town}, {state}, {country}"
 
 
-def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None,places_key=None,use_osm=True):
+def discover_local_businesses(category,town,state,country,api_key,provider='Tavily',target=25,progress=None,cancelled=None,mode='standard',radius_km=10,suburbs=None,max_queries=None,time_budget_s=None,places_key=None,use_osm=True,osm_data=None,osm_center=None):
     """Keep searching ever-wider areas until `target` leads are found, or a safety limit is hit.
 
     provider 'Google Places' searches Google Business Profiles first (verified businesses, real ratings,
@@ -675,16 +680,21 @@ def discover_local_businesses(category,town,state,country,api_key,provider='Tavi
                 if len(leads)<target:
                     leads.append(lead); report(f'Qualified {len(leads)}/{target}: {lead.business_name}')
     with ThreadPoolExecutor(max_workers=6) as pool:
-        # 0) OpenStreetMap: free, no key, verified map locations
-        center=geocode(town,state,country) if use_osm else None
-        if use_osm and not center: errors.append(f'Could not locate {town}, {state} on the map; skipped OpenStreetMap')
-        if center:
+        # 0) OpenStreetMap: free, no key, verified map locations.
+        #    osm_data is fetched by the user's browser (public Overpass servers throttle shared cloud IPs);
+        #    otherwise the server queries Overpass itself when use_osm is True.
+        center=tuple(osm_center) if osm_center else (geocode(town,state,country) if (use_osm or osm_data) else None)
+        if (use_osm or osm_data) and not center: errors.append(f'Could not locate {town}, {state} on the map; skipped OpenStreetMap')
+        browser_results=osm_parse(osm_data,center) if (osm_data and center) else None
+        if center and (use_osm or browser_results is not None):
             for radius in dict.fromkeys([radius_km, min(50, radius_km*2), min(50, radius_km*4)]):
                 if not can_continue(): break
                 label=f'OpenStreetMap within {radius} km'; areas.append(label); queries_run+=1
                 report(f'Found {len(leads)}/{target} - searching {label}')
-                try: results=osm_search(category,center,radius)
-                except Exception as exc: errors.append(str(exc)); break
+                if browser_results is not None: results=[r for r in browser_results if distance_km(center,(r['place']['lat'],r['place']['lon']))<=radius*1.05]
+                else:
+                    try: results=osm_search(category,center,radius)
+                    except Exception as exc: errors.append(str(exc)); break
                 candidates=[]
                 for result in results:
                     info=result['place']
