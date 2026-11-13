@@ -150,7 +150,7 @@ function makeCombo(id,opts){
  function render(){const q=input.value,nq=cbNorm(q);
   const exact=nq?items.filter(it=>it.alias&&it.alias.includes(nq)):[];
   let matches=nq?exact.concat(items.filter(it=>!exact.includes(it)&&cbNorm(it.label).startsWith(nq))):items.slice();
-  if(nq)matches=matches.concat(items.filter(it=>!matches.includes(it)&&cbNorm(it.label).includes(nq)));
+  if(nq){const words=items.filter(it=>!matches.includes(it)&&cbNorm(it.label).split(/[\s\-/&,]+/).some(w=>w.startsWith(nq)));matches=matches.concat(words);matches=matches.concat(items.filter(it=>!matches.includes(it)&&cbNorm(it.label).includes(nq)))}   // whole name, then any word, then anywhere
   shown=matches.slice(0,80);
   let html=shown.map((it,i)=>`<li role="option" id="${id}-o${i}" data-i="${i}" class="${i===active?'active':''}" aria-selected="${i===active}"><span>${cbHighlight(it.label,q)}</span>${it.hint?`<small>${esc(it.hint)}</small>`:''}</li>`).join('');
   if(!shown.length)html=`<li class="cb-note">${items.length?'No match for “'+esc(q)+'”':esc(opts.emptyNote||'Nothing to choose from yet')}</li>`;
@@ -173,6 +173,11 @@ function makeCombo(id,opts){
  input.addEventListener('blur',()=>setTimeout(()=>{close();if(!value&&input.value.trim()&&opts.allowCustom)chooseCustom()},150));
  clear.addEventListener('click',()=>{api.reset();opts.onChange(null,true);input.focus()});
  return api}
+(function setupCategoryPicker(){
+ if(!$('businessCategoryField'))return;
+ const K=makeCombo('businessCategory',{allowCustom:true,emptyNote:'Loading categories…',onChange:()=>{}});
+ placeJSON('/api/categories').then(list=>K.setItems(list.map(n=>({label:n})),list.length?`${list.length} categories · or type your own`:''));
+})();
 (function setupLocationPickers(){
  if(!$('businessCountryField'))return;
  const fmt=n=>Number(n).toLocaleString();

@@ -1,0 +1,860 @@
+# Business categories for the Lead Finder category picker (one per line, Google Business Profile naming style).
+# Compiled for this app; users can still type any category that is not listed.
+Accountant
+Accounting firm
+Acupuncturist
+Acupuncture clinic
+Addiction treatment center
+Adult day care center
+Advertising agency
+Aerial photographer
+Aged care facility
+Air conditioning contractor
+Air conditioning repair service
+Air conditioning store
+Air duct cleaning service
+Aircraft maintenance company
+Airport shuttle service
+Alarm monitoring service
+Allergist
+Alternative medicine practitioner
+Aluminium fabricator
+Aluminium window supplier
+Ambulance service
+Animal control service
+Animal hospital
+Antique store
+Apartment building
+Appliance repair service
+Appliance store
+Aquarium shop
+Arborist
+Architect
+Architectural designer
+Art gallery
+Art school
+Art studio
+Asbestos removal service
+Asphalt contractor
+Assisted living facility
+Attorney
+Audio visual consultant
+Audio visual equipment supplier
+Audiologist
+Auto body shop
+Auto broker
+Auto electrical service
+Auto glass shop
+Auto parts store
+Auto repair shop
+Auto tune up service
+Auto upholsterer
+Auto wrecker
+Awning supplier
+Baby store
+Bakery
+Bank
+Banquet hall
+Bar
+Barber shop
+Bathroom remodeler
+Bathroom supply store
+Battery store
+Beauty salon
+Beauty school
+Beauty supply store
+Bed and breakfast
+Bedding store
+Beer store
+Bicycle repair shop
+Bicycle store
+Billboard advertising company
+Blinds shop
+Boat builder
+Boat dealer
+Boat repair shop
+Boat storage facility
+Bookkeeping service
+Book store
+Boot camp
+Botox clinic
+Boutique
+Bowling alley
+Boxing gym
+Brewery
+Bricklayer
+Bridal shop
+Builder
+Building consultant
+Building design company
+Building inspector
+Building materials supplier
+Bus charter
+Business broker
+Business center
+Business coach
+Business development service
+Business management consultant
+Business networking company
+Butcher shop
+Cabinet maker
+Cafe
+Cake shop
+Camera store
+Campground
+Car accessories store
+Car alarm supplier
+Car dealer
+Car detailing service
+Car hire
+Car inspection station
+Car leasing service
+Car rental agency
+Car repair and maintenance service
+Car stereo store
+Car wash
+Caravan park
+Career counselor
+Carpenter
+Carpet cleaning service
+Carpet installer
+Carpet store
+Carport and pergola builder
+Caterer
+Cattery
+Ceiling supplier
+Cell phone store
+Ceramics manufacturer
+Charity
+Charter school
+Chartered accountant
+Chauffeur service
+Check cashing service
+Cheese shop
+Chemical manufacturer
+Chemist
+Child care agency
+Child psychologist
+Childcare center
+Children's clothing store
+Children's party service
+Chimney sweep
+Chinese medicine clinic
+Chinese restaurant
+Chiropractor
+Chocolate shop
+Church
+Cinema
+Civil engineer
+Civil engineering company
+Cleaners
+Cleaning products supplier
+Clothing alteration service
+Clothing store
+Coaching center
+Cocktail bar
+Coffee roasters
+Coffee shop
+Coffee wholesaler
+Collection agency
+College
+Commercial cleaning service
+Commercial photographer
+Commercial printer
+Commercial real estate agency
+Commercial refrigeration
+Community center
+Computer consultant
+Computer repair service
+Computer security service
+Computer store
+Computer support and services
+Computer training school
+Concrete contractor
+Concrete product supplier
+Conference center
+Construction company
+Construction equipment supplier
+Consultant
+Container service
+Container supplier
+Container terminal
+Containers supplier
+Contractor
+Convenience store
+Cooking class
+Cooling plant
+Copier repair service
+Copywriting service
+Corporate gift supplier
+Corporate office
+Cosmetic dentist
+Cosmetic surgeon
+Cosmetics store
+Counselor
+Courier service
+Craft store
+Crane rental agency
+Crane service
+Credit counseling service
+Credit union
+Cremation service
+Criminal justice attorney
+Crossfit gym
+Cupcake shop
+Curtain store
+Custom home builder
+Custom t-shirt store
+Customs broker
+Dance school
+Dance studio
+Data recovery service
+Day spa
+Deck builder
+Delivery service
+Demolition contractor
+Dental clinic
+Dental hygienist
+Dental implants provider
+Dental laboratory
+Dental supply store
+Dentist
+Denture care center
+Department store
+Dermatologist
+Design agency
+Dessert shop
+Diagnostic center
+Dietitian
+Digital marketing agency
+Disability services and support organization
+Discount store
+Divorce lawyer
+DJ service
+Doctor
+Dog day care center
+Dog groomer
+Dog trainer
+Dog walker
+Door supplier
+Doors and windows installer
+Drafting service
+Drainage service
+Drapery store
+Dress store
+Driveway paving contractor
+Driving school
+Drug testing service
+Dry cleaner
+Drywall contractor
+Ear piercing service
+Early childhood education
+E-commerce service
+Education center
+Educational consultant
+Electric vehicle charging station
+Electrical engineer
+Electrical installation service
+Electrical repair shop
+Electrical supply store
+Electrician
+Electronics repair shop
+Electronics store
+Elevator service
+Embroidery service
+Emergency locksmith service
+Employment agency
+Employment attorney
+Endodontist
+Energy equipment and solutions
+Engineering consultant
+Engraver
+Environmental consultant
+Equipment rental agency
+Escape room center
+Estate agent
+Estate planning attorney
+Event management company
+Event planner
+Event venue
+Excavating contractor
+Exhibition planner
+Eye care center
+Eyebrow bar
+Eyelash salon
+Fabric store
+Facial spa
+Family counselor
+Family law attorney
+Family practice physician
+Farm
+Farm equipment supplier
+Farmers' market
+Fashion accessories store
+Fashion designer
+Fast food restaurant
+Fence contractor
+Fence supply store
+Fertility clinic
+Film production company
+Financial adviser
+Financial consultant
+Financial planner
+Fine dining restaurant
+Fire alarm supplier
+Fire protection equipment supplier
+Fire protection service
+Firewood supplier
+First aid class
+Fish and chips takeaway
+Fish store
+Fitness center
+Flight school
+Floor sanding and polishing service
+Flooring contractor
+Flooring store
+Florist
+Flower delivery
+Food bank
+Food manufacturer
+Food truck
+Forklift dealer
+Foundation repair service
+Frame shop
+Franchising service
+Freight forwarding service
+Funeral director
+Funeral home
+Furniture maker
+Furniture rental service
+Furniture repair shop
+Furniture store
+Garage builder
+Garage door supplier
+Garbage collection service
+Garden center
+Garden designer
+Gardener
+Gas installation service
+Gas station
+Gasfitter
+Gastroenterologist
+General contractor
+General practitioner
+Gift basket store
+Gift shop
+Glass repair service
+Glazier
+Golf club
+Golf course
+Graphic designer
+Grocery store
+Guest house
+Gutter cleaning service
+Gym
+Gymnastics center
+Hair extension technician
+Hair removal service
+Hair salon
+Hair transplantation clinic
+Hairdresser
+Hamburger restaurant
+Handyman
+Hardware store
+Hardwood flooring store
+Hat shop
+Health and beauty shop
+Health consultant
+Health food store
+Health insurance agency
+Hearing aid store
+Heating contractor
+Heating equipment supplier
+Helicopter tour agency
+Herbalist
+Hire company
+Holiday apartment
+Holiday home
+Home builder
+Home cleaning service
+Home goods store
+Home health care service
+Home help
+Home improvement store
+Home inspector
+Home insurance agency
+Home theater store
+Homeopath
+Horse riding school
+Hospice
+Hospital
+Hostel
+Hot water system supplier
+Hotel
+House cleaning service
+House painter
+Human resource consulting
+HVAC contractor
+Hydraulic equipment supplier
+Hypnotherapy service
+Ice cream shop
+Immigration attorney
+Immigration consultant
+Import export company
+Indian restaurant
+Indoor playground
+Industrial cleaning service
+Industrial equipment supplier
+Insulation contractor
+Insurance agency
+Insurance broker
+Interior architect office
+Interior decorator
+Interior designer
+Internet marketing service
+Internet service provider
+Investment company
+Irrigation equipment supplier
+IT company
+Italian restaurant
+Janitorial service
+Japanese restaurant
+Jeweler
+Jewelry designer
+Jewelry repair service
+Jewelry store
+Joinery
+Junk removal service
+Karate school
+Kebab shop
+Kennel
+Key duplication service
+Kindergarten
+Kitchen remodeler
+Kitchen supply store
+Knife sharpening service
+Laboratory
+Landscape architect
+Landscape designer
+Landscaper
+Landscaping supply store
+Language school
+Laser hair removal service
+Laundromat
+Laundry service
+Law firm
+Lawn care service
+Lawn mower repair service
+Lawn mower store
+Lawyer
+Learning center
+Leather goods store
+Legal services
+Lettings agent
+Library
+Life coach
+Life insurance agency
+Lighting store
+Limousine service
+Linen store
+Liquor store
+Livestock dealer
+Loan agency
+Local history museum
+Lock store
+Locksmith
+Lodge
+Logistics service
+Lottery retailer
+Luggage store
+Lumber store
+Machine shop
+Machinery parts manufacturer
+Magician
+Maid service
+Mailbox rental service
+Makeup artist
+Management consultant
+Manufacturer
+Marble supplier
+Marina
+Marine supply store
+Market
+Market researcher
+Marketing agency
+Marketing consultant
+Martial arts school
+Massage spa
+Massage therapist
+Mattress store
+Mechanic
+Media company
+Mediation service
+Medical center
+Medical clinic
+Medical laboratory
+Medical spa
+Medical supply store
+Meditation center
+Men's clothing store
+Mental health clinic
+Mental health service
+Metal fabricator
+Metal supplier
+Mexican restaurant
+Midwife
+Mining company
+Mobile car wash
+Mobile caterer
+Mobile hairdresser
+Mobile home dealer
+Mobile mechanic
+Mobile phone repair shop
+Modular home builder
+Money transfer service
+Mortgage broker
+Mortgage lender
+Motel
+Motorcycle dealer
+Motorcycle repair shop
+Mover
+Moving and storage service
+Moving supply store
+Museum
+Music instructor
+Music school
+Music store
+Musical instrument repair shop
+Nail salon
+Nanny
+Natural foods store
+Naturopathic practitioner
+Neurologist
+Newsagent
+Night club
+Notary public
+Nursery school
+Nursing agency
+Nursing home
+Nutritionist
+Obstetrician-gynecologist
+Occupational health service
+Occupational therapist
+Office cleaning service
+Office equipment supplier
+Office furniture store
+Office space rental agency
+Oil change service
+Online marketing service
+Ophthalmologist
+Optician
+Optometrist
+Oral surgeon
+Organic food store
+Orthodontist
+Orthopedic surgeon
+Osteopath
+Outdoor furniture store
+Outdoor sports store
+Packaging company
+Packaging supply store
+Paint store
+Painter
+Pallet supplier
+Party equipment rental service
+Party planner
+Party store
+Passport photo processor
+Pastry shop
+Patent attorney
+Patio enclosure supplier
+Paving contractor
+Pawn shop
+Payroll service
+Pediatric dentist
+Pediatrician
+Pen store
+Pension office
+Perfume store
+Personal injury attorney
+Personal trainer
+Pest control service
+Pet adoption service
+Pet boarding service
+Pet groomer
+Pet sitter
+Pet store
+Pet supply store
+Pharmacy
+Photo booth
+Photo lab
+Photographer
+Photography studio
+Physical therapist
+Physiotherapist
+Physiotherapy center
+Piano instructor
+Piano repair service
+Piano tuning service
+Pilates studio
+Pizza delivery
+Pizza restaurant
+Plant nursery
+Plasterer
+Plastic surgeon
+Plastic surgery clinic
+Playground equipment supplier
+Plumber
+Plumbing supply store
+Podiatrist
+Pool cleaning service
+Pool contractor
+Pool supply store
+Portable building manufacturer
+Portable toilet supplier
+Portrait studio
+Post office
+Pottery store
+Powder coating service
+Preschool
+Pressure washing service
+Printer repair service
+Printing equipment supplier
+Print shop
+Private investigator
+Private school
+Produce market
+Professional organizer
+Promotional products supplier
+Property investment company
+Property maintenance
+Property management company
+Psychiatrist
+Psychologist
+Psychotherapist
+Pub
+Public relations firm
+Pump supplier
+Radiologist
+Real estate agency
+Real estate agent
+Real estate appraiser
+Real estate attorney
+Real estate consultant
+Real estate developer
+Recording studio
+Recruiter
+Recycling center
+Reflexologist
+Refrigerator repair service
+Rehabilitation center
+Remodeler
+Removalist
+Rental agency
+Repair service
+Resort hotel
+Restaurant
+Retaining wall supplier
+Retirement home
+Reverse osmosis system supplier
+Roller door supplier
+Roof gutter supplier
+Roofing contractor
+Roofing supply store
+RV dealer
+RV repair shop
+Saddlery
+Safety equipment supplier
+Sailing school
+Salvage yard
+Sand and gravel supplier
+Sandwich shop
+Sauna
+School
+School supply store
+Scrap metal dealer
+Screen printer
+Scuba instructor
+Seafood market
+Seafood restaurant
+Second hand store
+Security guard service
+Security service
+Security system installer
+Security system supplier
+Self-storage facility
+Septic system service
+Sewing machine store
+Sheet metal contractor
+Shed builder
+Shipping and mailing service
+Shipping company
+Shipping container supplier
+Shoe repair shop
+Shoe store
+Shopping mall
+Shower door shop
+Shutter supplier
+Sign shop
+Signwriter
+Silversmith
+Skate shop
+Skin care clinic
+Skip bin hire service
+Skylight contractor
+Sleep clinic
+Smash repair shop
+Soccer club
+Social media agency
+Social services organization
+Software company
+Solar energy company
+Solar energy equipment supplier
+Solar hot water system supplier
+Solar panel installer
+Solicitor
+Sound proofing service
+Spa
+Speech pathologist
+Sports bar
+Sports club
+Sports massage therapist
+Sports medicine clinic
+Sporting goods store
+Stair contractor
+Stationery store
+Steakhouse
+Steel construction company
+Steel distributor
+Steel fabricator
+Stone supplier
+Storage facility
+Structural engineer
+Student housing center
+Stump removal service
+Sunroom contractor
+Supermarket
+Surf shop
+Surfing school
+Surgeon
+Surveyor
+Sushi restaurant
+Swimming pool contractor
+Swimming pool repair service
+Swimming pool supply store
+Swimming school
+Tailor
+Takeaway
+Tanning salon
+Tattoo removal service
+Tattoo shop
+Tax consultant
+Tax preparation service
+Taxi service
+Tea house
+Telecommunications service provider
+Tennis club
+Tennis court construction company
+Thai restaurant
+Thai massage therapist
+Theater
+Thrift store
+Tile contractor
+Tile store
+Timber supplier
+Tire shop
+Toilet hire service
+Tool rental service
+Tool store
+Tour agency
+Tour operator
+Towing service
+Toy store
+Tractor dealer
+Trade school
+Traffic control service
+Trailer dealer
+Trailer hire service
+Trailer repair shop
+Training center
+Translator
+Transport company
+Travel agency
+Tree service
+Trophy shop
+Truck dealer
+Truck rental agency
+Truck repair shop
+Trucking company
+Tutor
+Tutoring service
+Typing service
+Tyre shop
+Underwater photographer
+Uniform store
+University
+Upholstery cleaning service
+Upholstery shop
+Urgent care center
+Used car dealer
+Used clothing store
+Used furniture store
+Utility contractor
+Vacation home rental agency
+Vape shop
+Vegan restaurant
+Vegetarian restaurant
+Vehicle wrapping service
+Venue hire
+Veterinarian
+Veterinary pharmacy
+Video editing service
+Video production service
+Videographer
+Vietnamese restaurant
+Vineyard
+Vintage clothing store
+Virtual office rental
+Visa consulting service
+Vitamin and supplements store
+Wallpaper installer
+Wallpaper store
+Warehouse
+Waste management service
+Watch repair service
+Watch store
+Water damage restoration service
+Water filter supplier
+Water purification company
+Water tank supplier
+Water treatment supplier
+Waterproofing service
+Web design agency
+Web designer
+Web hosting company
+Website designer
+Wedding photographer
+Wedding planner
+Wedding store
+Wedding venue
+Weight loss service
+Welder
+Welding supply store
+Wellness center
+Wheel alignment service
+Wholesaler
+Wig shop
+Window cleaning service
+Window installation service
+Window supplier
+Window tinting service
+Window treatment store
+Wine bar
+Wine store
+Winery
+Women's clothing store
+Woodworker
+Yoga instructor
+Yoga studio
+Youth organization
+Zoo
