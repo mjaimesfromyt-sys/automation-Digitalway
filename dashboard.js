@@ -83,14 +83,24 @@ function hideEmpty(id){const el=$(id);if(el)el.classList.add('hidden')}
 function tokenValue(){return value('cloudToken')||value('cloudToken2')}
 function dirHeaders(extra){return Object.assign({'Authorization':'Bearer '+tokenValue()},extra||{})}
 function setDirStatus(t){setText('discoverstatus',t);setText('bottomStatus',t)}
+async function fillFromWorkbook(c,d){
+ if(!dirLocation){return}
+ const catOk=dirCategory?await dirCategory.fill(c.category||''):true;
+ await dirLocation.ready;
+ const country=dirLocation.guessCountry(c.address||'',d.state||'');
+ const res=await dirLocation.fill({country,state:d.state||'',town:d.town||''});
+ const notes=[];if(!country)notes.push('country');else if(!res.country)notes.push('country');
+ if(!d.state)notes.push('state');else if(res.state===false)notes.push('state');
+ if(!d.town)notes.push('suburb');else if(res.town===false)notes.push('suburb');
+ if(c.category&&!catOk)notes.push('category (kept as written)');
+ window._dirFillNote=notes.length?`Filled from the workbook. Please check: ${notes.join(', ')}.`:'Filled from the workbook: category, country, state and suburb all matched.'}
 async function uploadWorkbook(file){if(!file)return;if(!tokenValue()){setText('validation','Enter the API token at the top right first, then choose the file again.');$('cloudToken').focus();return}
  const drop=$('workbookDrop');drop.classList.remove('loaded');drop.querySelector('.upload-icon').textContent='⬆';setText('validation','Uploading '+file.name+' ('+(file.size/1048576).toFixed(1)+' MB)… large workbooks can take a minute.');
  try{const r=await fetch(cloudUrl()+'/api/citations/upload',{method:'POST',headers:dirHeaders({'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(file.name).slice(0,200)}),body:file});const d=await r.json();if(!r.ok)throw Error(d.detail||r.statusText);
   workbookUpload=d;drop.classList.add('loaded');drop.querySelector('.upload-icon').textContent='✓';
   $('workbookLabel').innerHTML='<b>'+esc(file.name)+'</b><small>'+esc(d.sheet)+': '+d.existing_count+' directories already used'+(d.client.name?' · '+esc(d.client.name):'')+(d.client.category?' ('+esc(d.client.category)+')':'')+'</small>';
-  const c=d.client||{};if(c.category&&!value('category'))$('category').value=c.category;if(d.town&&!value('city'))$('city').value=d.town;if(d.state&&!value('dirState'))$('dirState').value=d.state;
-  if(!value('country')&&/^(VIC|NSW|QLD|SA|WA|TAS|NT|ACT|Victoria|New South Wales|Queensland|South Australia|Western Australia|Tasmania|Northern Territory)$/i.test(d.state||''))$('country').value='Australia';
-  setText('validation','Ready. New directories will be added to the "'+d.sheet+'" tab as a new month group; everything else in the file stays exactly as it is.');setDirStatus('Workbook loaded. Check the details and click Discover directories.')}
+  const c=d.client||{};await fillFromWorkbook(c,d);
+  setText('validation','Ready. New directories will be added to the "'+d.sheet+'" tab as a new month group; everything else in the file stays exactly as it is.');setDirStatus((window._dirFillNote||'Workbook loaded.')+' Then click Discover directories.')}
  catch(e){workbookUpload=null;setText('validation','Could not use this file: '+(e.message||e))}}
 (function(){const drop=$('workbookDrop');if(!drop)return;['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('drag')}));['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('drag')}));drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f)uploadWorkbook(f)})})();
 /* ---- progress card for Discover Directories ---- */
@@ -146,7 +156,7 @@ function makeCombo(id,opts){
  const input=$(id),field=$(id+'Field'),list=$(id+'List'),meta=$(id+'Meta'),clear=field.querySelector('.cb-clear');
  let items=[],shown=[],active=-1,value=null;
  const api={setItems(next,note){items=next||[];meta.textContent=note||''},enable(on,ph){input.disabled=!on;if(ph)input.placeholder=ph},
-  reset(){value=null;input.value='';clear.hidden=true;close()},set(item){value=item;input.value=item?item.label:'';clear.hidden=!item},get value(){return value},focus(){input.focus()}};
+  reset(){value=null;input.value='';clear.hidden=true;close()},set(item){value=item;input.value=item?item.label:'';clear.hidden=!item},get value(){return value},get items(){return items},focus(){input.focus()}};
  function render(){const q=input.value,nq=cbNorm(q);
   const exact=nq?items.filter(it=>it.alias&&it.alias.includes(nq)):[];
   let matches=nq?exact.concat(items.filter(it=>!exact.includes(it)&&cbNorm(it.label).startsWith(nq))):items.slice();
@@ -173,16 +183,19 @@ function makeCombo(id,opts){
  input.addEventListener('blur',()=>setTimeout(()=>{close();if(!value&&input.value.trim()&&opts.allowCustom)chooseCustom()},150));
  clear.addEventListener('click',()=>{api.reset();opts.onChange(null,true);input.focus()});
  return api}
-(function setupCategoryPicker(){
- if(!$('businessCategoryField'))return;
- const K=makeCombo('businessCategory',{allowCustom:true,emptyNote:'Loading categories…',onChange:()=>{}});
- placeJSON('/api/categories').then(list=>K.setItems(list.map(n=>({label:n})),list.length?`${list.length} categories · or type your own`:''));
-})();
-(function setupLocationPickers(){
- if(!$('businessCountryField'))return;
+const REGION_ABBR={AU:{act:'Australian Capital Territory',nsw:'New South Wales',nt:'Northern Territory',qld:'Queensland',sa:'South Australia',tas:'Tasmania',vic:'Victoria',wa:'Western Australia'},
+ CA:{ab:'Alberta',bc:'British Columbia',mb:'Manitoba',nb:'New Brunswick',nl:'Newfoundland and Labrador',ns:'Nova Scotia',on:'Ontario',pe:'Prince Edward Island',qc:'Quebec',sk:'Saskatchewan'},
+ GB:{england:'England',scotland:'Scotland',wales:'Wales','northern ireland':'Northern Ireland'}};
+function createCategoryPicker(id){
+ if(!$(id+'Field'))return null;
+ const K=makeCombo(id,{allowCustom:true,emptyNote:'Loading categories…',onChange:()=>{}});
+ const ready=placeJSON('/api/categories').then(list=>K.setItems(list.map(n=>({label:n})),list.length?`${list.length} categories · or type your own`:''));
+ return {K,async fill(text){await ready;if(!text){K.reset();return true}const hit=K.items.find(it=>cbNorm(it.label)===cbNorm(text));K.set(hit||{label:text,custom:true});return !!hit}}}
+function createLocationPickers(ids,storageKey){
+ if(!$(ids.c+'Field'))return null;
  const fmt=n=>Number(n).toLocaleString();
  let C,R,T;
- function remember(){try{localStorage.setItem('cw-location',JSON.stringify({c:C.value,r:R.value,t:T.value}))}catch(_){}}
+ function remember(){try{localStorage.setItem(storageKey,JSON.stringify({c:C.value,r:R.value,t:T.value}))}catch(_){}}
  async function loadRegions(country,focusNext){
   R.reset();T.reset();T.enable(false,'Choose a state or region first');T.setItems([],'');
   if(!country){R.enable(false,'Choose a country first');R.setItems([],'');return}
@@ -199,11 +212,34 @@ function makeCombo(id,opts){
   if(R.value!==region)return;
   T.setItems(towns.map(n=>({label:n})),towns.length?`${fmt(towns.length)} towns and suburbs in ${region.label}, largest first`:'No list for this region. Type a town or city.');
   T.enable(true,towns.length?`Search ${fmt(towns.length)} towns and suburbs`:'Type a town or city');if(focusNext)setTimeout(()=>T.focus(),0)}
- C=makeCombo('businessCountry',{allowCustom:true,emptyNote:'Loading countries…',onChange:(it,user)=>{loadRegions(it,user);remember()}});
- R=makeCombo('businessState',{allowCustom:true,onChange:(it,user)=>{loadTowns(C.value,it,user);remember()}});
- T=makeCombo('businessTown',{allowCustom:true,onChange:()=>remember()});
- placeJSON('/api/places/countries').then(async countries=>{
-  C.setItems(countries.map(c=>({label:c.name,code:c.code,hint:c.code,alias:c.aliases||[]})),countries.length?`All ${countries.length} countries`:'');
-  let saved=null;try{saved=JSON.parse(localStorage.getItem('cw-location')||'null')}catch(_){}
-  if(saved&&saved.c){const c=countries.find(x=>x.code===saved.c.code);const cItem=c?{label:c.name,code:c.code}:saved.c;C.set(cItem);await loadRegions(cItem,false);
-   if(saved.r){R.set(saved.r);await loadTowns(cItem,saved.r,false);if(saved.t)T.set(saved.t)}}})})();
+ C=makeCombo(ids.c,{allowCustom:true,emptyNote:'Loading countries…',onChange:(it,user)=>{loadRegions(it,user);remember()}});
+ R=makeCombo(ids.r,{allowCustom:true,onChange:(it,user)=>{loadTowns(C.value,it,user);remember()}});
+ T=makeCombo(ids.t,{allowCustom:true,onChange:()=>remember()});
+ let countries=[];
+ const ready=placeJSON('/api/places/countries').then(async list=>{countries=list;
+  C.setItems(list.map(c=>({label:c.name,code:c.code,hint:c.code,alias:c.aliases||[]})),list.length?`All ${list.length} countries`:'');
+  let saved=null;try{saved=JSON.parse(localStorage.getItem(storageKey)||'null')}catch(_){}
+  if(saved&&saved.c&&!C.value){const c=list.find(x=>x.code===saved.c.code);const cItem=c?{label:c.name,code:c.code}:saved.c;C.set(cItem);await loadRegions(cItem,false);
+   if(saved.r){R.set(saved.r);await loadTowns(cItem,saved.r,false);if(saved.t)T.set(saved.t)}}});
+ // Fill from text (e.g. a workbook address): match each value to its list, keep anything unmatched as written.
+ async function fill({country,state,town}){
+  await ready;const out={country:null,state:null,town:null};
+  const cHit=country?C.items.find(it=>cbNorm(it.label)===cbNorm(country)||(it.alias&&it.alias.includes(cbNorm(country)))):null;
+  const cItem=cHit?{label:cHit.label,code:cHit.code}:(country?{label:country,custom:true}:null);
+  C.set(cItem);await loadRegions(cItem,false);out.country=!!cHit;
+  if(cItem&&state){const n=cbNorm(state),full=(REGION_ABBR[cItem.code]||{})[n];
+   const rHit=R.items.find(it=>cbNorm(it.label)===n||(it.code||'').toLowerCase()===n||(full&&cbNorm(it.label)===cbNorm(full)));
+   const rItem=rHit?{label:rHit.label,code:rHit.code}:{label:state,custom:true};R.set(rItem);await loadTowns(cItem,rItem,false);out.state=!!rHit;
+   if(town){const tHit=T.items.find(it=>cbNorm(it.label)===cbNorm(town));T.set(tHit||{label:town,custom:true});out.town=!!tHit}}
+  remember();return out}
+ function guessCountry(address,state){
+  const text=' '+cbNorm(address)+' ';
+  const named=countries.slice().sort((a,b)=>b.name.length-a.name.length).find(c=>text.includes(' '+cbNorm(c.name)+' ')||text.includes(' '+cbNorm(c.name)+','));
+  if(named)return named.name;
+  for(const [cc,map] of Object.entries(REGION_ABBR)){const n=cbNorm(state);if(map[n]||Object.values(map).some(x=>cbNorm(x)===n)){const c=countries.find(x=>x.code===cc);if(c)return c.name}}
+  return ''}
+ return {C,R,T,fill,guessCountry,ready}}
+const leadCategory=createCategoryPicker('businessCategory');
+const leadLocation=createLocationPickers({c:'businessCountry',r:'businessState',t:'businessTown'},'cw-location');
+const dirCategory=createCategoryPicker('category');
+const dirLocation=createLocationPickers({c:'country',r:'dirState',t:'city'},'cw-location-dir');
