@@ -17,11 +17,13 @@ from xml.sax.saxutils import escape
 
 import local_business_discovery as lbd
 
-# Column layout of the "Local Citations" sheet (row 1 is the header).
-COLUMNS = {"site": "B", "da": "C", "ss": "D", "type": "E", "website": "F", "name": "G", "description": "H", "category": "I",
-           "phone": "J", "address": "K", "email": "L", "username": "M", "password": "N", "live_link": "O", "remarks": "P"}
+# Citation headers vary across client workbooks; only an explicit site header identifies the table.
+HEADERS = {"site": ("submission site", "directory site", "citation site", "directory url", "listing site", "listing url"),
+           "type": ("type of backlinks", "type"), "website": ("website", "client website"),
+           "name": ("title/name", "business name", "client name"), "description": ("description", "business description"),
+           "category": ("category", "business category"), "phone": ("phone", "phone number"),
+           "address": ("address", "business address"), "email": ("email", "email address"), "remarks": ("remarks", "notes")}
 CLIENT_FIELDS = ("website", "name", "description", "category", "phone", "address", "email")
-NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 # Sites that are never useful citations (search engines, social media we don't submit to, news, reference).
 NOT_DIRECTORIES = {"google.com", "google.com.au", "bing.com", "youtube.com", "wikipedia.org", "reddit.com", "quora.com", "medium.com",
@@ -76,30 +78,50 @@ def _site_key(url: str) -> str:
     return host
 
 
-def read_workbook(source) -> dict:
-    """Existing citation sites and the client's business details from the Local Citations sheet."""
+def read_workbook(source, sheet_name: str | None = None, header_row: int | None = None, columns: dict[str, str] | None = None) -> dict:
+    """Existing citation sites and client details, detected or mapped from a workbook sheet."""
     import openpyxl
+    from openpyxl.utils import column_index_from_string, get_column_letter
+
     book = openpyxl.load_workbook(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source, read_only=True, data_only=True)
-    sheet_name = next((name for name in book.sheetnames if "citation" in name.lower()), None)
-    if not sheet_name: raise ValueError("This workbook has no 'Local Citations' sheet.")
+    manual = columns is not None
+    if columns is None:
+        matches = []
+        for name in sorted(book.sheetnames, key=lambda value: "citation" not in value.lower()):
+            for number, row in enumerate(book[name].iter_rows(max_row=min(book[name].max_row or 1000, 1000), max_col=52, values_only=True), 1):
+                header = [str(value or "").strip().lower() for value in row]
+                found = {key: get_column_letter(next(i for i, value in enumerate(header, 1) if value in labels))
+                         for key, labels in HEADERS.items() if any(value in labels for value in header)}
+                if "site" in found:
+                    matches.append((name, number, found)); break
+            if matches and "citation" in name.lower(): break
+        if not matches: raise ValueError("No citation table was found. Map its sheet and columns below.")
+        sheet_name, header_row, columns = max(matches, key=lambda m: ("citation" in m[0].lower(), len(m[2])))
+    else:
+        if sheet_name not in book.sheetnames or not header_row or not 1 <= header_row <= 1000:
+            raise ValueError("Choose a sheet and a header row from 1 to 1000.")
+        if "site" not in columns or any(key not in HEADERS or not re.fullmatch(r"[A-Z]{1,2}", col) or column_index_from_string(col) > 52
+                                        for key, col in columns.items()) or len(set(columns.values())) != len(columns):
+            raise ValueError("Choose one site column and do not reuse columns for other fields.")
     rows = list(book[sheet_name].iter_rows(values_only=True))
     if not rows: raise ValueError(f"The '{sheet_name}' sheet is empty.")
-    header = [str(v or "").strip().lower() for v in rows[0]]
-    if len(header) < 2 or "submission" not in header[1]:
-        raise ValueError(f"'{sheet_name}' does not look like a Local Citations sheet (expected 'Submission Site' in column B).")
-    index = {key: ord(col) - 65 for key, col in COLUMNS.items()}
+    index = {key: column_index_from_string(col) - 1 for key, col in columns.items()}
     existing, values = [], {field: Counter() for field in CLIENT_FIELDS}
-    for row in rows[1:]:
-        cells = list(row) + [None] * (20 - len(row))
-        site = str(cells[index["site"]] or "").strip()
+    for row in rows[header_row:]:
+        site = str(row[index["site"]] or "").strip() if index["site"] < len(row) else ""
         if not site: continue
         existing.append(site)
         for field in CLIENT_FIELDS:
-            value = cells[index[field]]
+            value = row[index[field]] if field in index and index[field] < len(row) else None
             if value not in (None, ""): values[field][str(value).strip()] += 1
+    site_keys = [_site_key(site) for site in existing]
+    if (manual and existing and not any(re.match(r"^(?:https?://)?[\w-]+(?:\.[\w-]+)+", site, re.I) for site in existing)) or \
+       (len(site_keys) >= 10 and len(set(site_keys[:10])) == 1) or \
+       (len(existing) > 5 and Counter(site_keys).most_common(1)[0][1] >= len(existing) * 0.8):
+        raise ValueError("The chosen site column has no distinct directory sites. Check the column mapping.")
     client = {field: (counter.most_common(1)[0][0] if counter else "") for field, counter in values.items()}
     town, state = _town_from_address(client.get("address", ""))
-    return {"sheet": sheet_name, "existing": existing, "existing_keys": sorted({_site_key(s) for s in existing}), "client": client,
+    return {"sheet": sheet_name, "columns": columns, "existing": existing, "existing_keys": sorted(set(site_keys)), "client": client,
             "town": town, "state": state}
 
 
@@ -232,6 +254,7 @@ def add_directories(source, info: dict, chosen: list[dict], month_label: str | N
     Only that sheet's XML changes (new <row>s with inline strings, styled like the last existing row);
     every other part of the file - images, drawings, comments, tables, other sheets - is copied unchanged."""
     if not chosen: raise ValueError("No directories selected.")
+    from openpyxl.utils import column_index_from_string, get_column_letter
     source = zipfile.ZipFile(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source)
     path = _sheet_path(source, info["sheet"])
     xml = source.read(path).decode("utf-8")
@@ -242,27 +265,29 @@ def add_directories(source, info: dict, chosen: list[dict], month_label: str | N
     styles: dict[str, str] = {}
     for match in reversed(rows):
         cells = re.findall(rf'<{p}c\b[^>]*\br="([A-Z]+)\d+"[^>]*?\bs="(\d+)"', match.group(0))
-        if any(col == "B" for col, _ in cells) and int(match.group(1)) > 1:
+        if any(col == info["columns"]["site"] for col, _ in cells) and int(match.group(1)) > 1:
             styles = dict(cells); break
-    client = info["client"]; label = month_label or f"Month of {date.today():%B}"
+    client = info["client"]; columns = info["columns"]; label = month_label or f"Month of {date.today():%B}"
     def cell(col: str, row: int, value) -> str:
         style = f' s="{styles[col]}"' if col in styles else ""
         if value in (None, ""): return f'<{p}c r="{col}{row}"{style}/>' if style else ""
         return f'<{p}c r="{col}{row}"{style} t="inlineStr"><{p}is><{p}t xml:space="preserve">{escape(str(value))}</{p}t></{p}is></{p}c>'
     new_rows = []; row = last_row + 2   # one blank row between month groups, like the existing sheet
     for i, item in enumerate(chosen):
-        values = {"A": label if i == 0 else "", "B": item["site"], "C": "", "D": "", "E": "Local Citation",
-                  "F": client.get("website", ""), "G": client.get("name", ""), "H": client.get("description", ""), "I": client.get("category", ""),
-                  "J": client.get("phone", ""), "K": client.get("address", ""), "L": client.get("email", ""), "M": "", "N": "", "O": "",
-                  "P": f"To submit - {item.get('submission_url') or item['site']}"}
-        cells = "".join(cell(col, row, values[col]) for col in sorted(values))
+        values = {get_column_letter(col): "" for col in range(1, max(16, *(column_index_from_string(col) for col in columns.values())) + 1)}
+        values.update({"A": label if i == 0 else "", columns["site"]: item["site"]})
+        if "type" in columns: values[columns["type"]] = "Local Citation"
+        for field in CLIENT_FIELDS:
+            if field in columns: values[columns[field]] = client.get(field, "")
+        if "remarks" in columns: values[columns["remarks"]] = f"To submit - {item.get('submission_url') or item['site']}"
+        cells = "".join(cell(col, row, values[col]) for col in sorted(values, key=column_index_from_string))
         new_rows.append(f'<{p}row r="{row}">{cells}</{p}row>'); row += 1
     if f"</{p}sheetData>" in xml: xml = xml.replace(f"</{p}sheetData>", "".join(new_rows) + f"</{p}sheetData>", 1)
     else: xml = re.sub(rf"<{p}sheetData\s*/>", f"<{p}sheetData>{''.join(new_rows)}</{p}sheetData>", xml, count=1)
     def widen(match):
         start, end = (match.group(1).split(":") + [match.group(1)])[:2]
         end_col = re.match(r"[A-Z]+", end).group(0) if re.match(r"[A-Z]+", end) else "P"
-        return f'<{p}dimension ref="{start}:{max(end_col, "P", key=lambda c: (len(c), c))}{row - 1}"'
+        return f'<{p}dimension ref="{start}:{max(end_col, "P", *columns.values(), key=column_index_from_string)}{row - 1}"'
     xml = re.sub(rf'<{p}dimension ref="([^"]+)"', widen, xml, count=1)
     # Copy every part unchanged, entry by entry (streamed, so large workbooks never sit whole in memory),
     # replacing only the Local Citations sheet. Returns bytes, or writes to out_path when given.

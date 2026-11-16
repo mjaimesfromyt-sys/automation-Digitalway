@@ -75,7 +75,7 @@ if(typeof refreshBooks==='function')refreshBooks();
 (async function(){try{const r=await fetch(cloudUrl()+'/api/providers');if(!r.ok)return;const p=await r.json();const sel=$('businessProvider');if(!sel)return;const opt=[...sel.options].find(o=>o.value==='Google Places');if(!opt)return;if(p.google_places){opt.disabled=false;opt.textContent='Google Places (recommended)'+(p.web_search?' + web backup':'');sel.value='Google Places'}else{opt.disabled=true;opt.textContent='Google Places (not set up)'}}catch(_){}})();
 
 /* ---- Discover Directories: upload a client workbook, find new citation sites, download the updated workbook ---- */
-let workbookUpload=null,dirJob=null,dirResults=[];
+let workbookUpload=null,mappingUploadId=null,mappingFileName='',uploadAttempt=0,dirJob=null,dirResults=[];
 function syncToken(src){['cloudToken','cloudToken2'].forEach(id=>{const el=$(id);if(el&&el!==src)el.value=src.value});try{sessionStorage.setItem('cw-token',src.value)}catch(_){}updateConnection()}
 function updateConnection(){const pill=$('agentText');if(!pill)return;const ok=!!(value('cloudToken')||value('cloudToken2'));pill.textContent=ok?'Connected':'Token needed';pill.classList.toggle('ok',ok)}
 (function(){try{const t=sessionStorage.getItem('cw-token');if(t){['cloudToken','cloudToken2'].forEach(id=>{const el=$(id);if(el)el.value=t})}}catch(_){}updateConnection()})();
@@ -92,16 +92,32 @@ async function fillFromWorkbook(c,d){
  const notes=[];if(!country)notes.push('country');else if(!res.country)notes.push('country');
  if(!d.state)notes.push('state');else if(res.state===false)notes.push('state');
  if(!d.town)notes.push('suburb');else if(res.town===false)notes.push('suburb');
- if(c.category&&!catOk)notes.push('category (kept as written)');
+ if(!c.category)notes.push('category');else if(!catOk)notes.push('category (kept as written)');
  window._dirFillNote=notes.length?`Filled from the workbook. Please check: ${notes.join(', ')}.`:'Filled from the workbook: category, country, state and suburb all matched.'}
+const MAP_FIELDS=[['site','Directory site (required)'],['type','Citation type'],['website','Client website'],['name','Business name'],['description','Description'],['category','Category'],['phone','Phone'],['address','Address'],['email','Email'],['remarks','Remarks']];
+function showWorkbookMapping(d,file){
+ mappingUploadId=d.upload_id;mappingFileName=file.name;$('workbookMapping').classList.remove('hidden');
+ $('mapSheet').innerHTML=d.sheets.map(name=>`<option value="${esc(name)}">${esc(name)}</option>`).join('');
+ const citation=d.sheets.find(name=>/citation/i.test(name));if(citation)$('mapSheet').value=citation;
+ const cols=Array.from({length:52},(_,i)=>i<26?String.fromCharCode(65+i):'A'+String.fromCharCode(65+i-26));
+ $('mapColumns').innerHTML=MAP_FIELDS.map(([key,label])=>`<div class="field"><label for="map-${key}">${label}</label><select id="map-${key}"><option value="">Choose column</option>${cols.map(col=>`<option value="${col}">${col}</option>`).join('')}</select></div>`).join('');
+ $('workbookLabel').innerHTML='<b>'+esc(file.name)+'</b><small>Column mapping needed</small>';setText('validation',d.detail);setText('mapStatus','Open the workbook to check its column letters. Only the directory-site column is required.')}
+async function acceptWorkbook(d,fileName,attempt){
+ if(attempt!==uploadAttempt)return;workbookUpload=d;mappingUploadId=null;$('workbookMapping').classList.add('hidden');
+ const drop=$('workbookDrop');drop.classList.add('loaded');drop.querySelector('.upload-icon').textContent='✓';
+ $('workbookLabel').innerHTML='<b>'+esc(fileName)+'</b><small>'+esc(d.sheet)+': '+d.existing_count+' directories already used'+(d.client.name?' · '+esc(d.client.name):'')+(d.client.category?' ('+esc(d.client.category)+')':'')+'</small>';
+ await fillFromWorkbook(d.client||{},d);if(attempt!==uploadAttempt)return;
+ setText('validation','Ready. New directories will be added to the "'+d.sheet+'" tab as a new month group; everything else in the file stays exactly as it is.');setDirStatus((window._dirFillNote||'Workbook loaded.')+' Then click Discover directories.')}
 async function uploadWorkbook(file){if(!file)return;if(!tokenValue()){setText('validation','Enter the API token at the top right first, then choose the file again.');$('cloudToken').focus();return}
- const drop=$('workbookDrop');drop.classList.remove('loaded');drop.querySelector('.upload-icon').textContent='⬆';setText('validation','Uploading '+file.name+' ('+(file.size/1048576).toFixed(1)+' MB)… large workbooks can take a minute.');
- try{const r=await fetch(cloudUrl()+'/api/citations/upload',{method:'POST',headers:dirHeaders({'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(file.name).slice(0,200)}),body:file});const d=await r.json();if(!r.ok)throw Error(d.detail||r.statusText);
-  workbookUpload=d;drop.classList.add('loaded');drop.querySelector('.upload-icon').textContent='✓';
-  $('workbookLabel').innerHTML='<b>'+esc(file.name)+'</b><small>'+esc(d.sheet)+': '+d.existing_count+' directories already used'+(d.client.name?' · '+esc(d.client.name):'')+(d.client.category?' ('+esc(d.client.category)+')':'')+'</small>';
-  const c=d.client||{};await fillFromWorkbook(c,d);
-  setText('validation','Ready. New directories will be added to the "'+d.sheet+'" tab as a new month group; everything else in the file stays exactly as it is.');setDirStatus((window._dirFillNote||'Workbook loaded.')+' Then click Discover directories.')}
- catch(e){workbookUpload=null;setText('validation','Could not use this file: '+(e.message||e))}}
+ const attempt=++uploadAttempt,drop=$('workbookDrop');workbookUpload=null;mappingUploadId=null;$('workbookMapping').classList.add('hidden');drop.classList.remove('loaded');drop.querySelector('.upload-icon').textContent='⬆';$('workbookLabel').innerHTML='<b>'+esc(file.name)+'</b><small>Uploading…</small>';setText('validation','Uploading '+file.name+' ('+(file.size/1048576).toFixed(1)+' MB)… large workbooks can take a minute.');
+ try{const r=await fetch(cloudUrl()+'/api/citations/upload',{method:'POST',headers:dirHeaders({'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(file.name).slice(0,200)}),body:file});const d=await r.json();if(attempt!==uploadAttempt)return;if(!r.ok)throw Error(d.detail||r.statusText);
+  if(d.needs_mapping){showWorkbookMapping(d,file);return}await acceptWorkbook(d,file.name,attempt)}
+ catch(e){if(attempt!==uploadAttempt)return;workbookUpload=null;drop.classList.remove('loaded');drop.querySelector('.upload-icon').textContent='⬆';$('workbookLabel').innerHTML='<b>'+esc(file.name)+'</b><small>Upload failed · choose the file again</small>';setText('validation','Could not use '+file.name+': '+(e.message||e))}}
+async function mapWorkbook(){if(!mappingUploadId)return;const columns={};for(const [key] of MAP_FIELDS){const col=value('map-'+key);if(col)columns[key]=col}
+ if(!columns.site){setText('mapStatus','Choose the directory-site column.');return}
+ const attempt=uploadAttempt;setText('mapStatus','Checking the selected columns…');
+ try{const r=await fetch(cloudUrl()+'/api/citations/'+mappingUploadId+'/map',{method:'POST',headers:dirHeaders({'Content-Type':'application/json'}),body:JSON.stringify({sheet:value('mapSheet'),header_row:Number(value('mapHeaderRow')),columns})});const d=await r.json();if(attempt!==uploadAttempt)return;if(!r.ok)throw Error(d.detail||r.statusText);await acceptWorkbook(d,mappingFileName,attempt)}
+ catch(e){if(attempt===uploadAttempt)setText('mapStatus',e.message||String(e))}}
 (function(){const drop=$('workbookDrop');if(!drop)return;['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('drag')}));['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('drag')}));drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f)uploadWorkbook(f)})})();
 /* ---- progress card for Discover Directories ---- */
 let dirTimer=null,dirStarted=0;

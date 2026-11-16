@@ -269,6 +269,17 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
               <span id="workbookLabel"><b>Upload client workbook</b><small>.xlsx · drop here or click to choose</small></span>
             </label>
             <p id="validation" class="help">Private: kept only in server memory for a few hours, never stored.</p>
+            <div id="workbookMapping" class="hidden">
+              <h3>Map this workbook</h3>
+              <p class="help">Choose the citation sheet, its header row, and the column containing directory sites. Map any client details you want copied into new rows.</p>
+              <div class="grid">
+                <div class="field"><label for="mapSheet">Sheet</label><select id="mapSheet"></select></div>
+                <div class="field"><label for="mapHeaderRow">Header row number</label><input id="mapHeaderRow" type="number" min="1" max="1000" value="1"></div>
+              </div>
+              <div id="mapColumns" class="grid"></div>
+              <button type="button" class="secondary" onclick="mapWorkbook()">Use this mapping</button>
+              <p id="mapStatus" class="help" role="status"></p>
+            </div>
           </div>
         </div>
         <div class="step">

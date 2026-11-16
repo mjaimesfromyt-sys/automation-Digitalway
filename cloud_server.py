@@ -152,6 +152,19 @@ class DirectoryApproval(BaseModel):
     month_label: str | None = Field(default=None, max_length=60)
 
 
+class WorkbookMapping(BaseModel):
+    sheet: str = Field(min_length=1, max_length=120)
+    header_row: int = Field(ge=1, le=1000)
+    columns: dict[str, str] = Field(min_length=1, max_length=10)
+
+
+def _workbook_result(upload_id: str) -> dict[str, Any]:
+    upload = CITATION_UPLOADS[upload_id]; info = upload["info"]
+    client = {k: info["client"].get(k, "") for k in ("name", "website", "category", "phone", "address")}
+    return {"upload_id": upload_id, "sheet": info["sheet"], "existing_count": len(info["existing"]), "client": client,
+            "town": info["town"], "state": info["state"], "size_mb": round(upload["size"] / 1048576, 1)}
+
+
 @app.post("/api/citations/upload", dependencies=[Depends(require_token)], include_in_schema=False)
 async def upload_workbook(request: Request, x_filename: str = Header(default="workbook.xlsx")) -> dict[str, Any]:
     """Upload a client workbook (raw .xlsx body), streamed to a private temp file. Returns what its Local Citations sheet holds."""
@@ -170,15 +183,29 @@ async def upload_workbook(request: Request, x_filename: str = Header(default="wo
         if not head.startswith(b"PK"): raise HTTPException(400, "Please upload an Excel .xlsx file.")
         from citation_discovery import read_workbook
         try: info = await run_in_threadpool(read_workbook, path)
-        except ValueError as exc: raise HTTPException(422, str(exc))
+        except ValueError as exc: info = None; mapping_error = str(exc)
         except Exception as exc: raise HTTPException(422, f"Could not read this workbook: {type(exc).__name__}")
     except BaseException:
         try: os.remove(path)
         except OSError: pass
         raise
     CITATION_UPLOADS[upload_id] = {"path": path, "size": size, "info": info, "filename": os.path.basename(unquote(x_filename))[:150] or "workbook.xlsx", "created": time.time()}
-    client = {k: info["client"].get(k, "") for k in ("name", "website", "category", "phone", "address")}
-    return {"upload_id": upload_id, "sheet": info["sheet"], "existing_count": len(info["existing"]), "client": client, "town": info["town"], "state": info["state"], "size_mb": round(size / 1048576, 1)}
+    if info is None:
+        from openpyxl import load_workbook
+        book = await run_in_threadpool(load_workbook, path, read_only=True)
+        sheets = book.sheetnames; book.close()
+        return {"upload_id": upload_id, "needs_mapping": True, "sheets": sheets, "detail": mapping_error}
+    return _workbook_result(upload_id)
+
+
+@app.post("/api/citations/{upload_id}/map", dependencies=[Depends(require_token)], include_in_schema=False)
+async def map_workbook(upload_id: str, item: WorkbookMapping) -> dict[str, Any]:
+    upload = CITATION_UPLOADS.get(upload_id)
+    if not upload: raise HTTPException(404, "Workbook not found or expired. Please upload it again.")
+    from citation_discovery import read_workbook
+    try: upload["info"] = await run_in_threadpool(read_workbook, upload["path"], item.sheet, item.header_row, item.columns)
+    except ValueError as exc: raise HTTPException(422, str(exc))
+    return _workbook_result(upload_id)
 
 
 def run_directory_discovery(job_id: str, item: DirectoryDiscovery) -> None:
@@ -204,6 +231,7 @@ def run_directory_discovery(job_id: str, item: DirectoryDiscovery) -> None:
 @app.post("/api/citations/discover", dependencies=[Depends(require_token)], include_in_schema=False)
 def discover_citations(item: DirectoryDiscovery) -> dict[str, Any]:
     if item.upload_id not in CITATION_UPLOADS: raise HTTPException(404, "Workbook not found or expired. Please upload it again.")
+    if CITATION_UPLOADS[item.upload_id]["info"] is None: raise HTTPException(409, "Map the workbook columns first.")
     if not os.getenv("SEARCH_API_KEY"): raise HTTPException(503, "SEARCH_API_KEY is not configured on Render")
     job_id = f"job-{secrets.token_urlsafe(12)}"
     JOBS[job_id] = {"id": job_id, "kind": "directories", "upload_id": item.upload_id, "status": "queued", "message": "Queued", "current": 0, "total": item.target, "events": []}
@@ -223,6 +251,7 @@ def apply_citations(upload_id: str, item: DirectoryApproval) -> Any:
     """Download the uploaded workbook with the selected directories added to its Local Citations sheet."""
     upload = CITATION_UPLOADS.get(upload_id); job = JOBS.get(item.job_id)
     if not upload: raise HTTPException(404, "Workbook not found or expired. Please upload it again.")
+    if upload["info"] is None: raise HTTPException(409, "Map the workbook columns first.")
     if not job or job.get("upload_id") != upload_id or not job.get("results"): raise HTTPException(409, "Run the discovery for this workbook first.")
     results = job["results"]
     chosen = [results[i] for i in dict.fromkeys(item.indexes) if 0 <= i < len(results)]
