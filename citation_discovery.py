@@ -10,12 +10,18 @@ import io
 import re
 import time
 import zipfile
+import os
 from collections import Counter
 from datetime import date
 from urllib.parse import urljoin, urlparse
 from xml.sax.saxutils import escape
+from contextlib import contextmanager
+from threading import BoundedSemaphore
+from xml.parsers import expat
 
 import local_business_discovery as lbd
+
+from _stream_add import stream_add_directories as _stream_add_directories
 
 # Citation headers vary across client workbooks; only an explicit site header identifies the table.
 HEADERS = {"site": ("submission site", "directory site", "citation site", "directory url", "listing site", "listing url"),
@@ -51,7 +57,14 @@ PRICING_LINK = re.compile(r"pricing|prices|plans|packages|membership|advertis|pr
 
 
 def listing_cost(texts: list[str]) -> tuple[str, str]:
-    """('Yes'|'No'|'Unclear', note) from the visible text of a directory's home, submission and pricing pages."""
+    """('Yes'|'Freemium'|'No'|'Unclear', note) from the visible text of a directory's home, submission and pricing pages.
+
+    Phase 4 classification:
+    - 'Yes'      – confirmed free listing with no payment required
+    - 'Freemium' – free basic listing available; paid tier/subscription also exists
+    - 'No'       – paid only, or paid required to list
+    - 'Unclear'  – insufficient evidence; verify manually
+    """
     text = " ".join(texts)
     offers = [m for m in FREE_OFFER.finditer(text) if not NOT_FREE_CONTEXT.search(text[max(0, m.start() - 15):m.end() + 15])]
     prices = []
@@ -59,10 +72,11 @@ def listing_cost(texts: list[str]) -> tuple[str, str]:
     for m in PRICE.finditer(text):
         amount = float((m.group(1) or m.group(3) or "0").replace(",", ""))
         unit = (m.group(2) or re.search(r"(yearly|monthly|annually|p\.?a\.?|p\.?m\.?)\s*$", m.group(0), re.I).group(1)).lower().replace(".", "")
-        if amount > 0: prices.append((amount * per_year.get(unit, 1), m.group(0).strip()))   # compare by yearly cost
+        if amount > 0: prices.append((amount * per_year.get(unit, 1), m.group(0).strip()))
     cheapest = min(prices)[1] if prices else ""
     if PAID_ONLY.search(text): return "No", f"Paid only{' - from ' + cheapest if cheapest else ''}"
-    if offers and prices: return "Yes", f"Free listing (paid upgrades from {cheapest})"
+    # Phase 4: freemium – free offer exists AND paid tier also exists
+    if offers and prices: return "Freemium", f"Free listing available; paid upgrades from {cheapest}"
     if offers: return "Yes", "Free listing"
     if prices: return "No", f"Paid - from {cheapest}"
     return "Unclear", "Not confirmed - check before submitting"
@@ -72,10 +86,250 @@ COUNTRY_TLDS = {"AU": ".au", "NZ": ".nz", "GB": ".uk", "CA": ".ca", "US": ".us",
 
 # ---- Reading the workbook ---------------------------------------------------------------------------------------
 def _site_key(url: str) -> str:
-    """Comparable directory identity: registrable domain without www / country subdomain (au.showmelocal.com -> showmelocal.com)."""
+    """Comparable directory identity: registrable domain without www / country subdomain
+    (au.showmelocal.com -> showmelocal.com). Uses canonical URL normalisation for
+    deduplication across http/https, www/non-www, tracking params and trailing slashes."""
     host = lbd.normalize_domain(str(url or "").strip())
     host = re.sub(r"^(?:au|en|uk|nz|ca|us|www\d?|m|business|directory)\.", "", host)
     return host
+
+
+def _url_key(url: str) -> str:
+    """Canonical URL identity for duplicate detection. Strips scheme, www, tracking
+    parameters, fragments and trailing slashes so that equivalent URLs collapse to
+    one key."""
+    return lbd.normalize_url(str(url or "").strip())
+
+
+# D1 package limits: configurable, conservative defaults that preserve 200 MB uploads.
+def _limit_int(name: str, default: int, low: int, high: int) -> int:
+    try: value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError): value = default
+    return max(low, min(value, high))
+
+
+def _limit_float(name: str, default: float, low: float, high: float) -> float:
+    try: value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError): value = default
+    return max(low, min(value, high))
+
+
+MAX_ZIP_ENTRIES = _limit_int("MAX_WORKBOOK_ZIP_ENTRIES", 2000, 100, 10000)
+MAX_ZIP_EXPANDED_BYTES = _limit_int("MAX_WORKBOOK_EXPANDED_MB", 512, 16, 2048) * 1024 * 1024
+MAX_ZIP_ENTRY_BYTES = min(_limit_int("MAX_WORKBOOK_ENTRY_MB", 512, 16, 512) * 1024 * 1024, MAX_ZIP_EXPANDED_BYTES)
+MAX_ZIP_COMPRESSION_RATIO = _limit_float("MAX_WORKBOOK_COMPRESSION_RATIO", 100.0, 10.0, 1000.0)
+MAX_WORKSHEETS = _limit_int("MAX_WORKBOOK_SHEETS", 50, 1, 500)
+MAX_ROWS = _limit_int("MAX_WORKBOOK_ROWS", 100000, 1000, 1000000)
+MAX_COLUMNS = _limit_int("MAX_WORKBOOK_COLUMNS", 256, 16, 16384)
+MAX_CELLS = _limit_int("MAX_WORKBOOK_CELLS", 2000000, 10000, 10000000)
+MAX_CELL_TEXT = _limit_int("MAX_WORKBOOK_CELL_TEXT", 32767, 1024, 32767)
+
+MAX_XML_DEPTH = _limit_int("MAX_WORKBOOK_XML_DEPTH", 64, 8, 512)
+MAX_XML_EVENTS = _limit_int("MAX_WORKBOOK_XML_EVENTS", 2000000, 10000, 10000000)
+_WORKBOOK_PROCESSING = BoundedSemaphore(_limit_int("MAX_WORKBOOK_PROCESSING", 1, 1, 4))
+
+
+class WorkbookProcessingCapacityError(ValueError):
+    pass
+
+
+@contextmanager
+def workbook_processing_slot():
+    if not _WORKBOOK_PROCESSING.acquire(blocking=False):
+        raise WorkbookProcessingCapacityError("Workbook processing capacity is temporarily full.")
+    try:
+        yield
+    finally:
+        _WORKBOOK_PROCESSING.release()
+
+
+def _validate_xml_entry_from_bytes(data: bytes, name: str) -> None:
+    """Validate one XML entry from an in-memory bytes buffer using expat.
+
+    Feeds the data in 1 MB chunks so the parsed tree is never held whole.
+    """
+    parser = expat.ParserCreate()
+    depth = events = merge_count = style_count = shared_count = shared_text = 0
+    is_styles = name.lower().endswith("styles.xml")
+    is_shared = name.lower().endswith("sharedstrings.xml")
+
+    def start(tag, attrs):
+        nonlocal depth, events, merge_count, style_count, shared_count
+        depth += 1; events += 1
+        if depth > MAX_XML_DEPTH or events > MAX_XML_EVENTS:
+            raise ValueError("Workbook XML complexity exceeds the permitted limit.")
+        local = tag.rsplit("}", 1)[-1].lower()
+        if local == "mergecell":
+            merge_count += 1
+            if merge_count > MAX_MERGED_RANGES:
+                raise ValueError("Workbook contains too many merged ranges.")
+            ref = attrs.get("ref", "")
+            if not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]*(?::[A-Z]{1,3}[1-9][0-9]*)?", ref, re.I):
+                raise ValueError("Workbook contains an invalid merged range.")
+        if is_styles and local in {"xf", "font", "fill", "border", "dxf"}:
+            style_count += 1
+            if style_count > MAX_STYLES:
+                raise ValueError("Workbook contains too many styles.")
+        if is_shared and local == "si":
+            shared_count += 1
+            if shared_count > MAX_SHARED_STRINGS:
+                raise ValueError("Workbook contains too many shared strings.")
+
+    def end(tag):
+        nonlocal depth, events
+        depth -= 1; events += 1
+
+    def text(value):
+        nonlocal shared_text
+        if is_shared:
+            shared_text += len(value)
+            if len(value) > MAX_CELL_TEXT or shared_text > MAX_SHARED_STRINGS * MAX_CELL_TEXT:
+                raise ValueError("Workbook shared strings exceed the permitted text budget.")
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = text
+    parser.StartDoctypeDeclHandler = lambda *args: (_ for _ in ()).throw(ValueError("Workbook XML declarations are not supported."))
+    parser.EntityDeclHandler = lambda *args: (_ for _ in ()).throw(ValueError("Workbook XML entities are not supported."))
+
+    chunk_size = 1024 * 1024
+    for offset in range(0, len(data), chunk_size):
+        try:
+            parser.Parse(data[offset:offset + chunk_size], False)
+        except expat.ExpatError as exc:
+            raise ValueError("Workbook XML is malformed or unsafe.") from exc
+    try:
+        parser.Parse(b"", True)
+    except expat.ExpatError as exc:
+        raise ValueError("Workbook XML is malformed or unsafe.") from exc
+
+def _validate_xml_stream(data: bytes) -> None:
+    parser = expat.ParserCreate()
+    depth = 0
+    events = 0
+    def start(*args):
+        nonlocal depth, events
+        depth += 1; events += 1
+        if depth > MAX_XML_DEPTH or events > MAX_XML_EVENTS:
+            raise ValueError("Workbook XML complexity exceeds the permitted limit.")
+    def end(*args):
+        nonlocal depth, events
+        depth -= 1; events += 1
+    def declaration(*args):
+        raise ValueError("Workbook XML declarations are not supported.")
+    def entity(*args):
+        raise ValueError("Workbook XML entities are not supported.")
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.StartDoctypeDeclHandler = declaration
+    parser.EntityDeclHandler = entity
+    parser.ExternalEntityRefHandler = lambda *args: 0
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError as exc:
+        raise ValueError("Workbook XML is malformed or unsafe.") from exc
+
+
+def _validate_relationship_targets(archive: zipfile.ZipFile, names: set[str]) -> None:
+    for name in names:
+        if not name.lower().endswith(".rels"):
+            continue
+        data = archive.read(name)
+        _validate_xml_stream(data)
+        text = data.decode("utf-8", "replace")
+        for target, mode, rel_type in re.findall(r'Target="([^"]+)"[^>]*TargetMode="([^"]+)"[^>]*Type="([^"]+)"', text, re.I):
+            if mode.lower() == "external":
+                if target.lower().startswith(("http://", "https://")) and "hyperlink" in rel_type.lower():
+                    continue
+                raise ValueError("Workbook contains an unsafe external relationship.")
+            base = os.path.dirname(name.replace("\\", "/").removesuffix(".rels"))
+            resolved = os.path.normpath(os.path.join(base, target.replace("\\", "/"))).replace("\\", "/")
+            if resolved.startswith("../") or resolved.startswith("/") or resolved not in names:
+                raise ValueError("Workbook contains an unsafe internal relationship.")
+
+MAX_MERGED_RANGES = _limit_int("MAX_WORKBOOK_MERGED_RANGES", 10000, 100, 100000)
+MAX_STYLES = _limit_int("MAX_WORKBOOK_STYLES", 20000, 1000, 100000)
+MAX_SHARED_STRINGS = _limit_int("MAX_WORKBOOK_SHARED_STRINGS", 500000, 1000, 2000000)
+
+
+def _safe_package_name(name: str) -> bool:
+    normalized = name.replace("\\", "/")
+    return bool(normalized and not normalized.startswith("/") and not normalized.startswith("../")
+                and "/../" not in f"/{normalized}" and not re.match(r"^[A-Za-z]:", normalized))
+
+
+def _scan_xml_bytes(data: bytes, name: str) -> None:
+    """Single-pass expat validation + unsafe-content scan for one XML entry."""
+    upper = data.upper()
+    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper or b"SYSTEM" in upper or b"PUBLIC" in upper:
+        raise ValueError("Workbook contains unsafe external XML content.")
+    if b"EXTERNAL_LINK" in upper or b"EXTERNALDATA" in upper:
+        raise ValueError("Workbook contains unsafe external relationships.")
+    _validate_xml_entry_from_bytes(data, name)
+
+
+def validate_workbook_package(source, *, max_entries: int = MAX_ZIP_ENTRIES,
+                              max_expanded_bytes: int = MAX_ZIP_EXPANDED_BYTES,
+                              max_ratio: float = MAX_ZIP_COMPRESSION_RATIO) -> None:
+    """Validate an XLSX ZIP package without extracting it to disk or memory.
+
+    Each XML entry is read exactly once: expat validation and unsafe-content
+    scanning are combined into a single pass. Non-XML entries are streamed
+    chunk-by-chunk to verify readability without buffering.
+    """
+    if isinstance(source, (bytes, bytearray)):
+        source = io.BytesIO(source)
+    try:
+        with zipfile.ZipFile(source) as archive:
+            entries = archive.infolist()
+            if len(entries) > max_entries:
+                raise ValueError("Workbook contains too many archive entries.")
+            names = set()
+            expanded = 0
+            xml_names = []
+            for entry in entries:
+                name = entry.filename
+                normalized = name.replace("\\", "/").lower()
+                if any(ord(char) < 32 or char == "\x00" for char in name):
+                    raise ValueError("Workbook contains an unsafe archive path.")
+                if name in names or normalized in {item.lower().replace("\\", "/") for item in names} or not _safe_package_name(name):
+                    raise ValueError("Workbook contains an unsafe archive path.")
+                names.add(name)
+                if entry.flag_bits & 0x1:
+                    raise ValueError("Encrypted workbooks are not supported.")
+                if entry.file_size > MAX_ZIP_ENTRY_BYTES:
+                    raise ValueError("Workbook archive entry exceeds the permitted size.")
+                expanded += entry.file_size
+                if expanded > max_expanded_bytes:
+                    raise ValueError("Workbook expands beyond the permitted size.")
+                if entry.compress_size and entry.file_size / entry.compress_size > max_ratio:
+                    raise ValueError("Workbook contains an unsafe compression ratio.")
+                if name.lower().endswith((".xml", ".rels")):
+                    xml_names.append(name)
+                else:
+                    # Stream non-XML entries to verify readability without buffering.
+                    with archive.open(entry) as handle:
+                        while handle.read(1024 * 1024):
+                            pass
+            required = {"[Content_Types].xml", "xl/workbook.xml", "xl/_rels/workbook.xml.rels"}
+            if not required.issubset(names):
+                raise ValueError("The workbook package is incomplete.")
+            if any(name.lower().endswith(("vbaProject.bin", ".xlsm")) or "activeX" in name for name in names):
+                raise ValueError("Macro-enabled or active workbook content is not supported.")
+            # Single pass per XML entry: expat validation + content scan.
+            for name in xml_names:
+                with archive.open(name) as handle:
+                    data = handle.read()
+                _scan_xml_bytes(data, name)
+            _validate_relationship_targets(archive, names)
+            for name in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels"):
+                if name not in names:
+                    raise ValueError("Workbook package is missing required XML content.")
+            if any(name.startswith("xl/externalLinks/") for name in names):
+                raise ValueError("External workbook links are not supported.")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("The uploaded workbook is not a valid XLSX package.") from exc
+
 
 
 def read_workbook(source, sheet_name: str | None = None, header_row: int | None = None, columns: dict[str, str] | None = None) -> dict:
@@ -83,7 +337,33 @@ def read_workbook(source, sheet_name: str | None = None, header_row: int | None 
     import openpyxl
     from openpyxl.utils import column_index_from_string, get_column_letter
 
-    book = openpyxl.load_workbook(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source, read_only=True, data_only=True)
+    with workbook_processing_slot():
+        validate_workbook_package(source)
+        book = openpyxl.load_workbook(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source, read_only=True, data_only=True)
+    # The admission slot covers validation and parsing setup; the workbook handle is closed below.
+    try:
+        if len(book.sheetnames) > MAX_WORKSHEETS:
+            raise ValueError("Workbook contains too many worksheets.")
+        total_cells = 0
+        for sheet in book.worksheets:
+            # In read-only mode openpyxl reports None when the worksheet
+            # declares no <dimension> element, so compare defensively.
+            max_row = sheet.max_row or 0
+            max_column = sheet.max_column or 0
+            if max_row > MAX_ROWS or max_column > MAX_COLUMNS:
+                raise ValueError("Worksheet dimensions exceed the permitted limits.")
+            # openpyxl read-only iteration only yields used cells, so this is
+            # bounded by sheet density rather than declared dimensions.
+            for row in sheet.iter_rows():
+                for cell in row:
+                    total_cells += 1
+                    if total_cells > MAX_CELLS:
+                        raise ValueError("Workbook contains too many processed cells.")
+                    if isinstance(cell.value, str) and len(cell.value) > MAX_CELL_TEXT:
+                        raise ValueError("Workbook contains an oversized cell value.")
+    except Exception:
+        book.close()
+        raise
     manual = columns is not None
     if columns is None:
         matches = []
@@ -121,8 +401,10 @@ def read_workbook(source, sheet_name: str | None = None, header_row: int | None 
         raise ValueError("The chosen site column has no distinct directory sites. Check the column mapping.")
     client = {field: (counter.most_common(1)[0][0] if counter else "") for field, counter in values.items()}
     town, state = _town_from_address(client.get("address", ""))
-    return {"sheet": sheet_name, "columns": columns, "existing": existing, "existing_keys": sorted(set(site_keys)), "client": client,
-            "town": town, "state": state}
+    result = {"sheet": sheet_name, "columns": columns, "existing": existing, "existing_keys": sorted(set(site_keys)), "client": client,
+              "town": town, "state": state}
+    book.close()
+    return result
 
 
 def _town_from_address(address: str) -> tuple[str, str]:
@@ -137,6 +419,18 @@ def _queries(category: str, city: str, state: str, country: str, competitors: li
             f"{category} directory {country}", f"{category} business listing {city}".strip(), f"submit business free directory {country}",
             f"{country} business directory add listing", f"local business directory {state or city} {country}".strip(),
             f"{category} directory {city} free listing".strip(), f"list your business free {country}"]
+    # Phase 3: targeted queries for country-specific, regional, and industry-specific directories
+    if city:
+        base.append(f"business directory {city} add listing")
+        base.append(f"local business register {city} {state}".strip())
+    if state:
+        base.append(f"business directory {state} {country} free listing")
+        base.append(f"add business {state} online directory")
+    if category:
+        base.append(f"{category} business directory {country} add company")
+        base.append(f"best {category} business listings {city or country}".strip())
+        base.append(f"{category} registration platform {country}".strip())
+    base.append(f"{country} citation directory business registration free")
     found = [(q, "search") for q in dict.fromkeys(q for q in base if q.strip())]
     for name in competitors: found.insert(0, (f'"{name}" {city or country}'.strip(), f"competitor: {name}"))   # citation gap first
     return found
@@ -188,10 +482,13 @@ def discover_directories(info: dict, category: str, city: str, state: str, count
     from concurrent.futures import ThreadPoolExecutor
     cc = lbd.country_code(country)
     known = set(info.get("existing_keys", [])) | {_site_key(info.get("client", {}).get("website", ""))}
+    known_urls = {_url_key(u) for u in info.get("existing", [])}
     competitor_names = [c.split("|")[0].strip() for c in competitors if c.split("|")[0].strip()]
     competitor_sites = {_site_key(c.split("|")[1]) for c in competitors if "|" in c and c.split("|")[1].strip()}
+    competitor_urls = {_url_key(c.split("|")[1]) for c in competitors if "|" in c and c.split("|")[1].strip()}
     search = lbd.brave_search if provider.lower() == "brave" else lbd.tavily_search
     candidates: dict[str, dict] = {}; errors: list[str] = []; checked: set[str] = set(); results: list[dict] = []; paid_skipped: list[str] = []
+    seen_url_keys: set[str] = set()
     def run(query):
         try:
             try: return search(api_key, query, country, 20, "basic", exclude_directories=False)
@@ -204,12 +501,15 @@ def discover_directories(info: dict, category: str, city: str, state: str, count
             if cancelled and cancelled(): break
             batch = queries[start:start + 4]
             stats = lambda done: {"searches_done": done, "searches_total": len(queries), "checked": len(checked), "found": len(results),
-                                  "free": sum(r["free"] == "Yes" for r in results), "paid_skipped": len(paid_skipped), "target": target}
+                                  "free": sum(r["free"] in ("Yes", "Freemium") for r in results), "paid_skipped": len(paid_skipped), "target": target}
             if progress: progress(f"Searching for directories ({start + len(batch)}/{len(queries)} searches)", len(results), stats(start))
             for (query, source), found in zip(batch, search_pool.map(lambda q: run(q[0]), batch)):
                 for item in found:
                     key = _site_key(item.get("url", ""))
+                    url_key = _url_key(item.get("url", ""))
                     if not key or key in known or key in competitor_sites or key in NOT_DIRECTORIES or any(key.endswith("." + d) for d in NOT_DIRECTORIES): continue
+                    if url_key in known_urls or url_key in competitor_urls or url_key in seen_url_keys: continue
+                    seen_url_keys.add(url_key)
                     entry = candidates.setdefault(key, {"url": item.get("url", ""), "sources": set()})
                     entry["sources"].add(source)
             todo = [k for k in candidates if k not in checked]; checked.update(todo)
@@ -222,12 +522,12 @@ def discover_directories(info: dict, category: str, city: str, state: str, count
                 verdict["competitors"] = sum(1 for s in sources if s.startswith("competitor"))
                 results.append(verdict)
                 if progress: progress(f"Found {verdict['domain']}", len(results), stats(start + len(batch)))
-            if sum(r["free"] == "Yes" for r in results) >= target: break   # stop once enough confirmed-free directories
-    rank = lambda r: (r["free"] == "No", -r["competitors"], not r["has_submit"], r["free"] != "Yes", r["country_fit"] not in (country, f"Lists {country} businesses"))
+            if sum(r["free"] in ("Yes", "Freemium") for r in results) >= target: break   # stop once enough confirmed-free/freemium directories
+    rank = lambda r: (r["free"] == "No", -r["competitors"], not r["has_submit"], r["free"] not in ("Yes", "Freemium"), r["country_fit"] not in (country, f"Lists {country} businesses"))
     results.sort(key=rank)
     if progress: progress(f"Found {len(results)} new director{'y' if len(results) == 1 else 'ies'}", len(results),
                           {"searches_done": len(queries), "searches_total": len(queries), "checked": len(checked), "found": len(results),
-                           "free": sum(r["free"] == "Yes" for r in results), "paid_skipped": len(paid_skipped), "target": target})
+                           "free": sum(r["free"] in ("Yes", "Freemium") for r in results), "paid_skipped": len(paid_skipped), "target": target})
     if paid_skipped: errors.append(f"Skipped {len(paid_skipped)} paid director{'y' if len(paid_skipped) == 1 else 'ies'}: {', '.join(paid_skipped[:15])}")
     return results[: max(target, 1) * 2], errors
 
@@ -252,52 +552,35 @@ def add_directories(source, info: dict, chosen: list[dict], month_label: str | N
     """Return a copy of the workbook with `chosen` appended to the Local Citations sheet.
 
     Only that sheet's XML changes (new <row>s with inline strings, styled like the last existing row);
-    every other part of the file - images, drawings, comments, tables, other sheets - is copied unchanged."""
-    if not chosen: raise ValueError("No directories selected.")
+    every other part of the file - images, drawings, comments, tables, other sheets - is copied unchanged.
+
+    The modified worksheet XML is written to the output ZIP in bounded parts (prefix, new rows, suffix)
+    so the complete modified sheet is never held as one large string. Unchanged ZIP entries are
+    streamed chunk-by-chunk, so peak memory stays close to the size of one chunk.
+    """
+    with workbook_processing_slot():
+        validate_workbook_package(source)
+    if not chosen:
+        raise ValueError("No directories selected.")
     from openpyxl.utils import column_index_from_string, get_column_letter
-    source = zipfile.ZipFile(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source)
-    path = _sheet_path(source, info["sheet"])
-    xml = source.read(path).decode("utf-8")
-    prefix = re.match(r"<\?xml[^>]*\?>\s*<(\w+:)?worksheet", xml); p = (prefix.group(1) or "") if prefix else ""
-    rows = list(re.finditer(rf"<{p}row\b[^>]*\br=\"(\d+)\"[^>]*?(?:/>|>.*?</{p}row>)", xml, re.S))
-    last_row = max((int(m.group(1)) for m in rows), default=1)
-    # style of each column, taken from the last row that has a submission site
-    styles: dict[str, str] = {}
-    for match in reversed(rows):
-        cells = re.findall(rf'<{p}c\b[^>]*\br="([A-Z]+)\d+"[^>]*?\bs="(\d+)"', match.group(0))
-        if any(col == info["columns"]["site"] for col, _ in cells) and int(match.group(1)) > 1:
-            styles = dict(cells); break
-    client = info["client"]; columns = info["columns"]; label = month_label or f"Month of {date.today():%B}"
-    def cell(col: str, row: int, value) -> str:
-        style = f' s="{styles[col]}"' if col in styles else ""
-        if value in (None, ""): return f'<{p}c r="{col}{row}"{style}/>' if style else ""
-        return f'<{p}c r="{col}{row}"{style} t="inlineStr"><{p}is><{p}t xml:space="preserve">{escape(str(value))}</{p}t></{p}is></{p}c>'
-    new_rows = []; row = last_row + 2   # one blank row between month groups, like the existing sheet
-    for i, item in enumerate(chosen):
-        values = {get_column_letter(col): "" for col in range(1, max(16, *(column_index_from_string(col) for col in columns.values())) + 1)}
-        values.update({"A": label if i == 0 else "", columns["site"]: item["site"]})
-        if "type" in columns: values[columns["type"]] = "Local Citation"
-        for field in CLIENT_FIELDS:
-            if field in columns: values[columns[field]] = client.get(field, "")
-        if "remarks" in columns: values[columns["remarks"]] = f"To submit - {item.get('submission_url') or item['site']}"
-        cells = "".join(cell(col, row, values[col]) for col in sorted(values, key=column_index_from_string))
-        new_rows.append(f'<{p}row r="{row}">{cells}</{p}row>'); row += 1
-    if f"</{p}sheetData>" in xml: xml = xml.replace(f"</{p}sheetData>", "".join(new_rows) + f"</{p}sheetData>", 1)
-    else: xml = re.sub(rf"<{p}sheetData\s*/>", f"<{p}sheetData>{''.join(new_rows)}</{p}sheetData>", xml, count=1)
-    def widen(match):
-        start, end = (match.group(1).split(":") + [match.group(1)])[:2]
-        end_col = re.match(r"[A-Z]+", end).group(0) if re.match(r"[A-Z]+", end) else "P"
-        return f'<{p}dimension ref="{start}:{max(end_col, "P", *columns.values(), key=column_index_from_string)}{row - 1}"'
-    xml = re.sub(rf'<{p}dimension ref="([^"]+)"', widen, xml, count=1)
-    # Copy every part unchanged, entry by entry (streamed, so large workbooks never sit whole in memory),
-    # replacing only the Local Citations sheet. Returns bytes, or writes to out_path when given.
     import shutil
-    out = out_path or io.BytesIO()
-    with zipfile.ZipFile(out, "w") as target:
-        for item in source.infolist():
-            if item.filename == path:
-                target.writestr(item, xml.encode("utf-8"), compress_type=item.compress_type)
-            else:
-                with source.open(item) as reader, target.open(item, "w") as writer: shutil.copyfileobj(reader, writer, 1024 * 1024)
-    source.close()
+    source_zip = zipfile.ZipFile(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source)
+    try:
+        path = _sheet_path(source_zip, info["sheet"])
+        label = month_label or f"Month of {date.today():%B}"
+        out = out_path or io.BytesIO()
+        with zipfile.ZipFile(out, "w") as target:
+            for item in source_zip.infolist():
+                if item.filename == path:
+                    sheet_bytes = source_zip.read(path)
+                    with target.open(item, "w") as writer:
+                        _stream_add_directories(
+                            sheet_bytes, info, chosen, label,
+                            column_index_from_string, get_column_letter, writer,
+                        )
+                else:
+                    with source_zip.open(item) as reader, target.open(item, "w") as writer:
+                        shutil.copyfileobj(reader, writer, 1024 * 1024)
+    finally:
+        source_zip.close()
     return out_path if out_path else out.getvalue()

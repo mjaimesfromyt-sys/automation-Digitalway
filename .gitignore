@@ -17,3 +17,21 @@ cloud_server_test.*
 web_dashboard.*
 .vscode/
 .idea/
+
+# Test scripts (preserved locally, excluded from GitHub)
+test_*.py
+tests/
+
+# Benchmark and verification scripts
+benchmark_*.py
+bench-report-*.json
+verify_docker.py
+
+# Backups
+*.batch_*_backup
+*.bak
+
+# UAT screenshots and temporary test artefacts
+*UAT*
+*screenshot*
+*uat*

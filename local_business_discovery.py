@@ -13,6 +13,8 @@ from openpyxl.styles import Font, PatternFill
 from types import SimpleNamespace
 from tavily import TavilyClient
 
+from safe_http import safe_fetch, SafeHTTPError
+
 
 def tavily_search(api_key: str, query: str, country: str, max_results: int = 10, depth: str = "advanced", exclude_directories: bool = True) -> list[dict[str, str]]:
     client = TavilyClient(api_key=api_key)
@@ -30,8 +32,47 @@ def brave_search(api_key: str, query: str, country: str, max_results: int = 10, 
 
 
 def normalize_domain(url: str) -> str:
-    host = (urlparse(url if "://" in url else "https://" + url).hostname or "").lower().removeprefix("www.")
+    """Normalise a URL to its registrable domain (lowercase, no www, no trailing dot)."""
+    raw = url.strip().lower()
+    if "://" not in raw:
+        raw = "https://" + raw
+    host = (urlparse(raw).hostname or "").lower().removeprefix("www.")
     return host.rstrip(".")
+
+
+def normalize_url(url: str) -> str:
+    """Canonical URL form for deduplication: https, no fragment, no tracking params, no trailing slash.
+
+    Handles:
+    - http → https normalisation
+    - query string stripping of known tracking parameters (utm_*, fbclid, gclid, etc.)
+    - fragment removal
+    - trailing slash removal on path (except root)
+    - www subdomain stripping
+    """
+    raw = url.strip().lower()
+    if "://" not in raw:
+        raw = "https://" + raw
+    parts = urlparse(raw)
+    host = (parts.hostname or "").removeprefix("www.")
+    # Strip known tracking / session parameters
+    TRACKING_PARAMS = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+                        "fbclid", "gclid", "ref", "referrer", "source", "session", "token",
+                        "sid", "sessionid", "s", "ref_url", "refUrl", "affiliate", "aff", "aff_id"}
+    query_pairs = []
+    for pair in parts.query.split("&"):
+        if not pair:
+            continue
+        key = pair.split("=", 1)[0].lower()
+        if key in TRACKING_PARAMS:
+            continue
+        query_pairs.append(pair)
+    path = parts.path or "/"
+    if len(path) > 1 and path.endswith("/"):
+        path = path.rstrip("/")
+    netloc = host
+    query = "&".join(query_pairs)
+    return f"https://{netloc}{path}" + (f"?{query}" if query else "")
 
 CATEGORY_SYNONYMS = {
     "swimming pool contractor": {"swimming", "pool", "pools", "poolbuilder", "poolbuilders", "poolconstruction", "poolinstallation"},
@@ -295,11 +336,16 @@ def _audit_website(url,phone,town):
     target=url if "://" in url else "https://"+url; start=time.time()
     if _host_dead(target): return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":"Failed: site unreachable"}
     try:
-        with urlopen(Request(target,headers={"User-Agent":"Mozilla/5.0 CitationLeadAuditor/1.0"}),timeout=PAGE_TIMEOUT+1) as response: final_url=response.geturl(); html=response.read(250000).decode('utf-8','ignore')
+        use_tls = target.startswith("https://")
+        with safe_fetch(target, max_size=250000, timeout=PAGE_TIMEOUT+1) as response:
+            final_url = response.url or target
+            html = response.read(250000).decode("utf-8","ignore")
         clean = '' if _is_challenge_page(html) else html; _remember(final_url, clean); _remember(target, clean)
         if _is_challenge_page(html): return {key:"Could not verify (site blocks automated checks)" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":"Could not verify (bot protection)"}
         title=re.search(r"<title[^>]*>(.*?)</title>",html,re.I|re.S); description=re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',html,re.I|re.S); digits=re.sub(r"\D",'',phone)
-        return {"_html":html,"https":"Secure (HTTPS)" if final_url.startswith('https://') else "Insecure (HTTP only)","mobile":"Mobile viewport configured" if re.search(r'<meta[^>]+name=["\']viewport["\']',html,re.I) else "Missing mobile viewport tag","title":"Present" if title and len(title.group(1).strip())>=15 else "Missing / weak title","meta_desc":"Present" if description and len(description.group(1).strip())>=30 else "Missing / too short","schema":"LocalBusiness detected" if re.search(r'["\']@type["\']\s*:\s*["\'](?:LocalBusiness|Plumber|HVACBusiness)',html,re.I) else "Missing LocalBusiness schema","speed":f"{round(time.time()-start,2)}s","nap":"Phone verified on site" if digits and digits in re.sub(r"\D",'',html) else "Phone mismatch / missing on site","landing":"Local landing signals detected" if re.search(r'(?:areas?|service-area|locations?)',html,re.I) else "No visible local area pages"}
+        return {"_html":html,"https":"Secure (HTTPS)" if (use_tls or str(final_url).startswith("https://")) else "Insecure (HTTP only)","mobile":"Mobile viewport configured" if re.search(r'<meta[^>]+name=["\']viewport["\']',html,re.I) else "Missing mobile viewport tag","title":"Present" if title and len(title.group(1).strip())>=15 else "Missing / weak title","meta_desc":"Present" if description and len(description.group(1).strip())>=30 else "Missing / too short","schema":"LocalBusiness detected" if re.search(r'["\']@type["\']\s*:\s*["\'](?:LocalBusiness|Plumber|HVACBusiness)',html,re.I) else "Missing LocalBusiness schema","speed":f"{round(time.time()-start,2)}s","nap":"Phone verified on site" if digits and digits in re.sub(r"\D",'',html) else "Phone mismatch / missing on site","landing":"Local landing signals detected" if re.search(r'(?:areas?|service-area|locations?)',html,re.I) else "No visible local area pages"}
+    except SafeHTTPError:
+        _remember(target, None); return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":"Failed: blocked or unreachable"}
     except Exception as exc:
         if getattr(exc,'code',None) is None: _remember(target,None)
         return {key:"Could not verify" for key in ("https","mobile","title","meta_desc","schema","nap","landing")}|{"speed":f"Failed: {type(exc).__name__}"}
@@ -445,12 +491,14 @@ def _fetch_html(url: str, timeout: int = PAGE_TIMEOUT) -> str:
     if cached and time.time() - cached[0] < 1800: return cached[1]
     if _host_dead(url): return ""
     try:
-        with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0 CitationLeadAuditor/1.0"}), timeout=timeout) as response:
+        with safe_fetch(url, max_size=400000, timeout=timeout) as response:
             html = response.read(400000).decode("utf-8", "ignore")
         html = "" if _is_challenge_page(html) else html
         _remember(url, html); return html
+    except SafeHTTPError:
+        _remember(url, None); return ""
     except Exception as exc:
-        if getattr(exc, "code", None) is None: _remember(url, None)   # connection/timeout failure: host is down (HTTP errors like 404 are not)
+        if getattr(exc, "code", None) is None: _remember(url, None)
         return ""
 
 
