@@ -84,12 +84,16 @@ class NapComparison:
         return "Inconsistent"
 
 
-def compare_nap(supplied: dict, discovered: dict, business_name: str) -> dict[str, NapComparison]:
+def compare_nap(supplied: dict, discovered: dict, business_name: str,
+               evidence_source: str = "listing page") -> dict[str, NapComparison]:
     """Compare NAP fields between supplied business details and a discovered listing.
 
     Returns a dict with keys: 'name', 'address', 'phone', 'website'.
     Missing discovered values produce "Needs Review", not "Inconsistent".
     Search snippets alone are not treated as fully verified.
+
+    evidence_source records how the discovered values were obtained
+    ('listing page' or 'search snippet') and is preserved on each comparison.
     """
     country = supplied.get("country", "")
 
@@ -111,13 +115,13 @@ def compare_nap(supplied: dict, discovered: dict, business_name: str) -> dict[st
 
     return {
         "name": NapComparison(name_match, supplied.get("name", ""), discovered.get("name", ""),
-                              "" if name_match else "Name formatting differs"),
+                              "" if name_match else "Name formatting differs", source=evidence_source),
         "address": NapComparison(addr_match, supplied.get("address", ""), discovered.get("address", ""),
-                                 "" if addr_match else "Address differs"),
+                                 "" if addr_match else "Address differs", source=evidence_source),
         "phone": NapComparison(phone_match, supplied.get("phone", ""), discovered.get("phone", ""),
-                                "" if phone_match else "Phone number differs"),
+                                "" if phone_match else "Phone number differs", source=evidence_source),
         "website": NapComparison(site_match, supplied.get("website", ""), discovered.get("website", ""),
-                                  "" if site_match else "Website domain differs"),
+                                  "" if site_match else "Website domain differs", source=evidence_source),
     }
 
 
