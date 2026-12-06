@@ -72,7 +72,7 @@ a{color:var(--blue)}
 .token-field input{width:230px;height:38px;padding:0 12px 0 34px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface)}
 
 /* ---------- cards & forms ---------- */
-.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:clip}
 .panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:22px 26px 18px;border-bottom:1px solid var(--line-2)}
 .panel-head h2{margin:0;font-size:17px;font-weight:650;letter-spacing:-.005em}
 .panel-head p{margin:4px 0 0;color:var(--muted);font-size:13.5px}
@@ -375,7 +375,6 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
           <div><b>No leads yet</b>Enter a category and a town, then click “Find local businesses”.</div>
         </div>
       </section>
-    </div>
 
       <!-- ================= Citation Audit ================= -->
       <section id="audit" class="panel hidden">
@@ -403,6 +402,7 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
         </div>
         <div id="auditResults" class="results hidden"></div>
       </section>
+    </div>
   </main>
 </div>
 <footer class="bottom"><i class="dot"></i><span id="bottomStatus">Ready</span><span class="status">Online automation</span></footer>
