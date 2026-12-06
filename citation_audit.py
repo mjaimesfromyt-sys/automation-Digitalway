@@ -331,9 +331,10 @@ def run_audit(supplied: dict, api_key: str, provider: str = "Tavily",
     # Compare NAP — evidence is always "listing page" because only candidates
     # that matched against inspected page content reach this point. Search
     # snippets alone never produce a listing here.
+    import dataclasses
     for listing in listings:
         comparisons = compare_nap(supplied, listing, name, evidence_source="listing page")
-        listing["nap"] = comparisons
+        listing["nap"] = {k: dataclasses.asdict(v) for k, v in comparisons.items()}
         listing["nap_status"] = nap_status(comparisons)
 
     # Detect duplicates
