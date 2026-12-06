@@ -31,7 +31,7 @@ a{color:var(--blue)}
 .shell{display:flex;height:100vh;min-height:0}
 .side{width:264px;flex:0 0 264px;background:linear-gradient(180deg,#4d0a2c 0%,var(--navy) 55%,#3a0521 100%);color:#fff;display:flex;flex-direction:column;padding:22px 16px 18px;transition:width .2s,flex-basis .2s}
 .main{flex:1;min-width:0;overflow-y:auto;display:flex;flex-direction:column}
-.content{padding:8px 40px 96px;max-width:1280px;width:100%}
+.content{padding:8px 40px 48px;max-width:1280px;width:100%}
 
 /* ---------- sidebar ---------- */
 .side-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 6px 22px;border-bottom:1px solid #ffffff14}
@@ -196,19 +196,19 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .bottom .status{margin-left:auto;color:var(--faint)}
 
 /* ---------- responsive ---------- */
-@media (max-width:1100px){.step{grid-template-columns:1fr;gap:14px}.grid.three{grid-template-columns:1fr 1fr}}
+@media (max-width:1100px){.step{grid-template-columns:1fr;gap:14px}.grid.three{grid-template-columns:1fr 1fr}.topbar{padding:20px 20px 16px}.content{padding:6px 20px 48px}}
 @media (max-width:900px){
   .side{width:72px;flex-basis:72px;padding-left:12px;padding-right:12px}
   .brand-logo,.side-section,.side-foot,.nav button .nav-text{display:none}.brand-icon{display:block}
   .side-head{flex-direction:column;padding:0 0 16px}.nav button{justify-content:center;padding:12px 0}.nav button.active:before{left:-12px}
-  .topbar{flex-direction:column;align-items:flex-start;padding:18px 16px 14px}.content{padding:4px 16px 96px}
+  .topbar{flex-direction:column;align-items:flex-start;padding:18px 16px 14px}.content{padding:4px 16px 48px}
   .connection{width:100%}.token-field{flex:1}.token-field input{width:100%}
   .grid,.grid.three{grid-template-columns:1fr}.bottom{left:72px;padding:10px 16px}
   .panel-head,.step,.actions{padding-left:18px;padding-right:18px}.results{padding:0 18px 18px}.lead-bar{margin:0 -18px;padding:14px 18px;top:0}
   .status{margin-left:0;max-width:100%;text-align:left;width:100%}
   .panel-head{flex-direction:column-reverse;gap:10px}
 }
-@media (max-width:600px){.progress-steps li{font-size:0}.progress-meta{flex-wrap:wrap}#workbookLabel b{max-width:200px}}
+@media (max-width:600px){.progress-steps li{font-size:0}.progress-meta{flex-wrap:wrap}#workbookLabel b{max-width:200px}.topbar{padding:14px 16px 12px}.content{padding:4px 12px 32px}.lead-table{min-width:600px}}
 @media (prefers-reduced-motion:reduce){.spinner,.btn-spin,.progress-bar.indeterminate,.progress-steps li.active:before{animation:none}}
 .content{position:relative}.panel-head h2:before{content:"";display:inline-block;width:6px;height:18px;margin-right:10px;border-radius:3px;background:linear-gradient(180deg,#c42a68,#7b0b3a);vertical-align:-3px}/* slim page scrollbar in the brand tint */.main{scrollbar-width:thin;scrollbar-color:#d9b3c5 transparent}.main::-webkit-scrollbar{width:6px}.main::-webkit-scrollbar-track{background:transparent}.main::-webkit-scrollbar-thumb{background:#d9b3c5;border-radius:6px}.main::-webkit-scrollbar-thumb:hover{background:#9b1450}
 .workspace-line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -375,34 +375,34 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
           <div><b>No leads yet</b>Enter a category and a town, then click “Find local businesses”.</div>
         </div>
       </section>
-    </div>
 
-      <!-- ================= Citation Audit ================= -->
-      <section id="audit" class="panel hidden">
-        <div class="panel-head">
-          <div><h2>Citation audit</h2><p>Find existing business listings, check NAP consistency, and identify missing citations.</p></div>
-          <span class="tag">Citation Audit</span>
+    <!-- ================= Citation Audit ================= -->
+    <section id="audit" class="panel hidden">
+      <div class="panel-head">
+        <div><h2>Citation audit</h2><p>Find existing business listings, check NAP consistency, and identify missing citations.</p></div>
+        <span class="tag">Citation Audit</span>
+      </div>
+      <div class="step">
+        <div class="step-label"><span class="step-num">1</span><div><h3>Business details</h3><p>Enter the business information to verify across public listings.</p></div></div>
+        <div class="grid">
+          <div class="field"><label for="auditName">Business name *</label><input id="auditName" placeholder="e.g. John's Plumbing"></div>
+          <div class="field"><label for="auditWebsite">Website URL</label><input id="auditWebsite" placeholder="https://example.com"></div>
+          <div class="field"><label for="auditAddress">Address</label><input id="auditAddress" placeholder="123 Main St, Suburb"></div>
+          <div class="field"><label for="auditPhone">Phone</label><input id="auditPhone" placeholder="0400 123 456"></div>
+          <div class="field"><label for="auditCountry">Country</label><input id="auditCountry" placeholder="Australia"></div>
+          <div class="field"><label for="auditState">State / region</label><input id="auditState" placeholder="NSW"></div>
+          <div class="field"><label for="auditCity">City / town</label><input id="auditCity" placeholder="Sydney"></div>
+          <div class="field"><label for="auditCategory">Category</label><input id="auditCategory" placeholder="Plumber"></div>
         </div>
-        <div class="step">
-          <div class="step-label"><span class="step-num">1</span><div><h3>Business details</h3><p>Enter the business information to verify across public listings.</p></div></div>
-          <div class="grid">
-            <div class="field"><label for="auditName">Business name *</label><input id="auditName" placeholder="e.g. John's Plumbing"></div>
-            <div class="field"><label for="auditWebsite">Website URL</label><input id="auditWebsite" placeholder="https://example.com"></div>
-            <div class="field"><label for="auditAddress">Address</label><input id="auditAddress" placeholder="123 Main St, Suburb"></div>
-            <div class="field"><label for="auditPhone">Phone</label><input id="auditPhone" placeholder="0400 123 456"></div>
-            <div class="field"><label for="auditCountry">Country</label><input id="auditCountry" placeholder="Australia"></div>
-            <div class="field"><label for="auditState">State / region</label><input id="auditState" placeholder="NSW"></div>
-            <div class="field"><label for="auditCity">City / town</label><input id="auditCity" placeholder="Sydney"></div>
-            <div class="field"><label for="auditCategory">Category</label><input id="auditCategory" placeholder="Plumber"></div>
-          </div>
-        </div>
-        <div class="actions">
-          <button id="auditStart" class="primary" onclick="startAudit()">Run citation audit</button>
-          <button class="danger" onclick="stopAudit()">Stop</button>
-          <span id="auditStatus" class="status">Enter business details to begin.</span>
-        </div>
-        <div id="auditResults" class="results hidden"></div>
-      </section>
+      </div>
+      <div class="actions">
+        <button id="auditStart" class="primary" onclick="startAudit()">Run citation audit</button>
+        <button class="danger" onclick="stopAudit()">Stop</button>
+        <span id="auditStatus" class="status">Enter business details to begin.</span>
+      </div>
+      <div id="auditResults" class="results hidden"></div>
+    </section>
+    </div>
   </main>
 </div>
 <footer class="bottom"><i class="dot"></i><span id="bottomStatus">Ready</span><span class="status">Online automation</span></footer>
