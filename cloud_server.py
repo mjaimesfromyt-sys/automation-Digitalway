@@ -1065,6 +1065,10 @@ def run_citation_audit(job_id: str, item: AuditRequest) -> None:
             )
         except Exception:
             job["worksheets"] = {}
+        export_listings = []
+        for lst in result.get("listings", []):
+            clean = {k: v for k, v in lst.items() if not isinstance(v, (dict, list))}
+            export_listings.append(clean)
         job.update(
             status="stopped" if job_id in CANCELLED_JOBS else "completed",
             results=result.get("listings", []),
@@ -1076,7 +1080,7 @@ def run_citation_audit(job_id: str, item: AuditRequest) -> None:
                      f"{len(result.get('opportunities', []))} opportunities"
                      + (f" · stopped" if job_id in CANCELLED_JOBS else "")),
             updated_at=datetime.now(timezone.utc).isoformat(),
-            export_rows=result.get("listings", []),
+            export_rows=export_listings,
         )
         _trim_job_results(job)
     except ValueError as exc:
